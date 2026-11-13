@@ -5,6 +5,7 @@ description = "Backend service for the ArXiv Literature Scout project."
 requires-python = ">=3.11"
 dependencies = [
     "aiosqlite>=0.20.0",
+    "certifi>=2026.10.19",
     "fastapi>=0.115.0",
     "httpx>=0.28.1",
     "langgraph>=0.2.34",
@@ -26,3 +27,6 @@ packages = ["app", "graph", "integrations", "models", "persistence", "services"]
 dev = [
     "cairosvg>=2.9.0",
 ]
+
+[tool.uv]
+required-version = ">=0.13.4"

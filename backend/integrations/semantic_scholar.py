@@ -47,7 +47,7 @@ class SemanticScholarClient:
         self.max_retries = max(max_retries, 0)
         self.backoff_seconds = max(backoff_seconds, 0.1)
 
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"User-Agent": "ArXiv-Literature-Scout/0.1.0"}
         if self.api_key:
             headers["x-api-key"] = self.api_key
 
@@ -114,6 +114,15 @@ class SemanticScholarClient:
         for attempt in range(self.max_retries + 1):
             await self._rate_limiter.acquire()
             response = await self._client.get(f"{self.base_url}{path}", params=params)
+
+            if response.status_code == 403:
+                logger.error(
+                    "Semantic Scholar returned 403 Forbidden. "
+                    "If you do not have an API key, ensure requests are spaced "
+                    "at least 5 seconds apart. Consider setting "
+                    "ARXIV_SCOUT_SEMANTIC_SCHOLAR_API_KEY to raise rate limits."
+                )
+                response.raise_for_status()
 
             if response.status_code != 429:
                 response.raise_for_status()

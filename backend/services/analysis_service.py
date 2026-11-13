@@ -4,13 +4,14 @@ import json
 
 from integrations.firecrawl import FirecrawlClient
 from integrations.llm import LLMRouter
-from models.analysis import PaperAnalysis
+from models.analysis import PaperAnalysis, SourceCoverage
 from models.enums import AnalysisQuality, LLMRole
 from models.papers import CuratedPaper
 from prompts.analysis import (
     PAPER_ANALYZER_SYSTEM_PROMPT,
     build_paper_analyzer_user_prompt,
 )
+from services.analysis_source import prepare_analysis_source
 
 SECTION_HINTS = (
     "abstract",
@@ -43,7 +44,10 @@ class AnalysisService:
             if full_text and quality == AnalysisQuality.FULL_TEXT
             else self._fallback_text(paper)
         )
-        truncated_text = self._truncate(source_text)
+        truncated_text, source_coverage = prepare_analysis_source(
+            source_text,
+            "fetched_text" if quality == AnalysisQuality.FULL_TEXT else "title_abstract",
+        )
 
         paper_metadata_json = json.dumps(self._build_paper_metadata(paper), indent=2)
         analysis = await self.llm_router.generate_structured(
@@ -58,6 +62,8 @@ class AnalysisService:
         )
         analysis.paper_id = paper.paper_id
         analysis.analysis_quality = quality
+        # Coverage comes from the actual prompt input, never generated metadata.
+        analysis.source_coverage = SourceCoverage(**source_coverage)
         analysis.methodology = self._normalize_strings(analysis.methodology, limit=4)
         analysis.datasets = self._normalize_strings(analysis.datasets)
         analysis.metrics = self._normalize_strings(analysis.metrics)
@@ -110,10 +116,7 @@ class AnalysisService:
 
     @staticmethod
     def _truncate(text: str, limit: int = 18000) -> str:
-        normalized = " ".join(text.split())
-        if len(normalized) <= limit:
-            return normalized
-        return normalized[:limit].rstrip() + "..."
+        return prepare_analysis_source(text, "fetched_text", limit)[0]
 
     @staticmethod
     def _normalize_strings(values: list[str], *, limit: int | None = None) -> list[str]:

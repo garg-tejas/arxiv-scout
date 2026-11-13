@@ -250,3 +250,11 @@ backend/
 frontend/
   src/          # React app, API/SSE client, discovery/analysis/survey views
 ```
+
+## Analysis input coverage
+
+Paper analysis now records server-derived source kind, normalized/provided character counts, a truncation flag, and SHA-256 hashes of the fetched/fallback source and exact supplied excerpt. The UI distinguishes fetched text from title/abstract input and shows how much text actually reached analysis. Historical analyses without this metadata remain explicitly unverified rather than reconstructed from a current fetch.
+
+The full_text quality enum is retained for compatibility but means the fetched content passed an existing heuristic, not that every section reached the model. Inputs are capped at 18,000 normalized characters. Hashes do not preserve the source; an immutable snapshot and quote-level claim validation remain future work. Coverage is not a claim of extraction accuracy or citation correctness. No external fetch or model call was run to validate this change.
+
+Offline checks from backend/: `.venv/Scripts/python.exe -m unittest discover -s tests -p test_analysis_source.py -q`. These use synthetic text and fake fetch/router objects. The frontend checkout lacks installed dependencies; the changed analysis/API graph was checked using existing compatible React 19/TypeScript types, with only a Vite environment declaration stub, rather than a full frontend build.

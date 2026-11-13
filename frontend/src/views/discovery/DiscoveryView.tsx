@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 import { CuratedPaper, SessionSnapshot } from "../../api/client";
+import { paperSourceUrl } from "../../components/PaperEvidenceCard";
 
 interface DiscoveryViewProps {
   snapshot: SessionSnapshot;
@@ -10,12 +11,6 @@ interface DiscoveryViewProps {
   onConfirmTopic: () => Promise<void>;
   onUpdateApprovedPapers: (paperIds: string[]) => Promise<void>;
   onNudgeDiscovery: (text: string) => Promise<void>;
-}
-
-function summarizeAbstract(text: string | null, limit = 220) {
-  if (!text) return "No abstract available.";
-  if (text.length <= limit) return text;
-  return `${text.slice(0, limit).trim()}…`;
 }
 
 function resolveApprovedPapers(snapshot: SessionSnapshot): CuratedPaper[] {
@@ -145,27 +140,12 @@ export function DiscoveryView({
               {snapshot.latest_shortlist.map((paper) => {
                 const isSelected = selectedPaperIds.includes(paper.paper_id);
                 return (
-                  <label
-                    className={`paper-card ${isSelected ? "paper-card-selected" : ""}`}
-                    key={paper.paper_id}
-                  >
-                    <div className="paper-card-top">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => togglePaper(paper.paper_id)}
-                        disabled={busy}
-                      />
-                      <div>
-                        <h4>{paper.title}</h4>
-                        <p className="paper-meta">
-                          {paper.year ?? "Unknown year"} &nbsp;·&nbsp; {paper.citation_count ?? 0} citations
-                        </p>
-                      </div>
-                    </div>
-                    <p className="paper-rationale">{paper.rationale ?? "No rationale available."}</p>
-                    <p className="paper-abstract">{summarizeAbstract(paper.abstract)}</p>
-                  </label>
+                  <article className={`paper-card ${isSelected ? "paper-card-selected" : ""}`} key={paper.paper_id}>
+                    <div className="paper-card-top"><input type="checkbox" checked={isSelected} onChange={() => togglePaper(paper.paper_id)} disabled={busy} aria-labelledby={`paper-title-${paper.paper_id}`} /><div><h4 id={`paper-title-${paper.paper_id}`}>{paper.title}</h4><p className="paper-meta">{paper.year ?? "Year not recorded"} / {paper.citation_count === null ? "Citation count not recorded" : `${paper.citation_count} citations`}</p><p className="paper-meta">{paper.authors.map(author => author.name).slice(0, 4).join(", ") || "Authors not recorded"}{paper.authors.length > 4 ? " et al." : ""}</p></div></div>
+                    <p className="paper-rationale">{paper.rationale ?? "No selection rationale recorded."}</p>
+                    <details className="paper-abstract"><summary>Read abstract</summary><p>{paper.abstract || "No abstract available."}</p></details>
+                    {paperSourceUrl(paper) ? <a href={paperSourceUrl(paper)!} target="_blank" rel="noreferrer" className="paper-source-link">Inspect arXiv source ↗</a> : null}
+                  </article>
                 );
               })}
             </div>

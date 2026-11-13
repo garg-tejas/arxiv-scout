@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { CuratedPaper, SessionSnapshot } from "../../api/client";
+import { PaperEvidenceCard } from "../../components/PaperEvidenceCard";
 
 interface AnalysisViewProps {
   snapshot: SessionSnapshot;
@@ -212,25 +213,7 @@ export function AnalysisView({
               const paper = approvedMap.get(analysis.paper_id);
               const degraded = snapshot.analysis_summary.degraded_paper_ids.includes(analysis.paper_id);
               return (
-                <article className="analysis-paper-card" key={analysis.paper_id}>
-                  <div className="panel-header">
-                    <div>
-                      <h4>{paper?.title ?? analysis.paper_id}</h4>
-                      <p className="paper-meta">{analysis.paper_id}</p>
-                    </div>
-                    <span className={`quality-badge ${degraded ? "quality-badge-degraded" : "quality-badge-full"}`}>
-                      {analysis.analysis_quality}
-                    </span>
-                  </div>
-                  <p className="analysis-claim">{analysis.core_claim ?? "No core claim extracted."}</p>
-                  <ul className="compact-list">
-                    <li>Method: {summarizeList(analysis.methodology, "No methodology extracted")}</li>
-                    <li>Datasets: {summarizeList(analysis.datasets, "No datasets extracted")}</li>
-                    <li>Metrics: {summarizeList(analysis.metrics, "No metrics extracted")}</li>
-                    <li>Benchmarks: {summarizeList(analysis.benchmarks, "No benchmarks extracted")}</li>
-                    <li>Limitations: {summarizeList(analysis.limitations, "No limitations extracted")}</li>
-                  </ul>
-                </article>
+                <PaperEvidenceCard key={analysis.paper_id} analysis={analysis} paper={paper} degraded={degraded} />
               );
             })}
           </div>
@@ -277,7 +260,7 @@ export function AnalysisView({
       {snapshot.citation_graph && (
         <section className="action-panel">
           <div className="panel-header">
-            <h3>Citation Graph</h3>
+            <h3>Citation lineage / Inspect relation evidence</h3>
             <span className="helper-copy">
               {seedNodes.length} seed &nbsp;·&nbsp; {contextNodes.length} context
             </span>
@@ -285,6 +268,7 @@ export function AnalysisView({
           {snapshot.analysis_summary.citation_graph_summary && (
             <p className="inline-note">{snapshot.analysis_summary.citation_graph_summary}</p>
           )}
+          <p className="helper-copy">Solid edges: direct evidence. Dashed edges: inferred relationships, which require verification.</p>
           <div className="graph-wrap">
             <svg viewBox="0 0 360 260" className="graph-canvas" role="img" aria-label="Citation graph">
               {edgeLines.map((edge) => (

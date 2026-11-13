@@ -80,6 +80,14 @@ export interface MethodExtractionRow {
 }
 
 export interface PaperAnalysis {
+  source_coverage?: {
+    source_kind: "fetched_text" | "title_abstract";
+    source_characters: number;
+    provided_characters: number;
+    truncated: boolean;
+    source_sha256: string;
+    provided_sha256: string;
+  } | null;
   paper_id: string;
   analysis_quality: "full_text" | "abstract_only";
   core_claim: string | null;

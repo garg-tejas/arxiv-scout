@@ -5,6 +5,15 @@ from pydantic import BaseModel, Field
 from models.enums import AnalysisQuality
 
 
+class SourceCoverage(BaseModel):
+    source_kind: str
+    source_characters: int = Field(ge=0)
+    provided_characters: int = Field(ge=0)
+    truncated: bool
+    source_sha256: str
+    provided_sha256: str
+
+
 class StartAnalysisRequest(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
 
@@ -19,6 +28,7 @@ class PaperAnalysis(BaseModel):
     benchmarks: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     explicit_citations: list[str] = Field(default_factory=list)
+    source_coverage: SourceCoverage | None = None
 
 
 class MethodComparisonRow(BaseModel):

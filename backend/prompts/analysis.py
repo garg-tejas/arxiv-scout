@@ -21,10 +21,11 @@ Return JSON matching the PaperAnalysis schema:
 
 # Quality Mode Awareness
 The caller specifies an analysis_quality mode:
-- full_text: You have the complete paper — extract comprehensively from all sections
+- full_text: The supplied text comes from a fetched paper. It may be a truncated excerpt, not the complete paper. Extract only from the content actually provided.
 - abstract_only: You only have title + abstract — extract conservatively, expect sparse results
 
 Adjust your confidence accordingly. Abstract-only mode will naturally produce more nulls and empty lists.
+The caller sets source_coverage after generation; do not invent coverage metadata or claim unseen sections were analyzed.
 
 # Anti-Patterns
 Do NOT:
