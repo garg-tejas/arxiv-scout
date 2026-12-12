@@ -8,11 +8,11 @@ from graph.state import AppGraphState
 from models.analysis import PaperAnalysis
 from models.citation import CitationGraph
 from models.enums import ArtifactType, PhaseType, StreamEventType
+from models.events import StreamEvent
 from models.papers import CuratedPaper
 from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
-from models.events import StreamEvent
 from services.stream_service import StreamService
 
 
@@ -37,7 +37,7 @@ async def _analyze_selected_papers(
 
     results = await asyncio.gather(*[_analyze_one(p) for p in selected_papers])
 
-    for paper, analysis in zip(selected_papers, results):
+    for paper, analysis in zip(selected_papers, results, strict=True):
         analyses.append(analysis)
         if analysis.analysis_quality.value != "full_text":
             degraded_ids.append(analysis.paper_id)

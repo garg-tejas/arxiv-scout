@@ -9,7 +9,6 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-
 ATOM_NAMESPACE = {"atom": "http://www.w3.org/2005/Atom"}
 logger = logging.getLogger(__name__)
 

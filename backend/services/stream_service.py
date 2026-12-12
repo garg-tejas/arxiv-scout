@@ -34,7 +34,9 @@ class StreamService:
         try:
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=self.heartbeat_seconds)
+                    event = await asyncio.wait_for(
+                        queue.get(), timeout=self.heartbeat_seconds
+                    )
                     yield self._encode_event(event)
                 except TimeoutError:
                     yield b": heartbeat\n\n"
@@ -46,4 +48,4 @@ class StreamService:
     @staticmethod
     def _encode_event(event: StreamEvent) -> bytes:
         payload = event.model_dump_json()
-        return f"id: {event.id}\nevent: {event.event_type.value}\ndata: {payload}\n\n".encode("utf-8")
+        return f"id: {event.id}\nevent: {event.event_type.value}\ndata: {payload}\n\n".encode()

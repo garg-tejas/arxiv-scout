@@ -12,4 +12,3 @@ class GraphCommand(StrEnum):
     START_SURVEY = "start_survey"
     REVISE_SURVEY = "revise_survey"
     APPROVE_SURVEY = "approve_survey"
-

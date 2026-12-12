@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 
-class SessionStatus(str, Enum):
+class SessionStatus(StrEnum):
     IDLE = "idle"
     RUNNING = "running"
     WAITING_FOR_INPUT = "waiting_for_input"
@@ -11,14 +11,14 @@ class SessionStatus(str, Enum):
     ERROR = "error"
 
 
-class PhaseType(str, Enum):
+class PhaseType(StrEnum):
     DISCOVERY = "discovery"
     ANALYSIS = "analysis"
     SURVEY = "survey"
     NONE = "none"
 
 
-class CheckpointType(str, Enum):
+class CheckpointType(StrEnum):
     TOPIC_CONFIRMATION = "topic_confirmation"
     SHORTLIST_REVIEW = "shortlist_review"
     ANALYSIS_SELECTION = "analysis_selection"
@@ -27,7 +27,7 @@ class CheckpointType(str, Enum):
     NONE = "none"
 
 
-class AllowedAction(str, Enum):
+class AllowedAction(StrEnum):
     CONFIRM_TOPIC = "confirm_topic"
     UPDATE_APPROVED_PAPERS = "update_approved_papers"
     NUDGE_DISCOVERY = "nudge_discovery"
@@ -41,13 +41,13 @@ class AllowedAction(str, Enum):
     DOWNLOAD_SURVEY_MARKDOWN = "download_survey_markdown"
 
 
-class ArtifactStatusValue(str, Enum):
+class ArtifactStatusValue(StrEnum):
     PENDING = "pending"
     READY = "ready"
     FAILED = "failed"
 
 
-class ArtifactType(str, Enum):
+class ArtifactType(StrEnum):
     SEARCH_INTERPRETATION = "search_interpretation"
     SHORTLIST = "shortlist"
     PRELIMINARY_METHOD_TABLE = "preliminary_method_table"
@@ -60,7 +60,7 @@ class ArtifactType(str, Enum):
     FINAL_SURVEY_MARKDOWN = "final_survey_markdown"
 
 
-class StreamEventType(str, Enum):
+class StreamEventType(StrEnum):
     PHASE_STARTED = "phase_started"
     NODE_UPDATE = "node_update"
     INTERRUPT = "interrupt"
@@ -69,39 +69,39 @@ class StreamEventType(str, Enum):
     PHASE_COMPLETED = "phase_completed"
 
 
-class AnalysisQuality(str, Enum):
+class AnalysisQuality(StrEnum):
     FULL_TEXT = "full_text"
     ABSTRACT_ONLY = "abstract_only"
 
 
-class GraphNodeRole(str, Enum):
+class GraphNodeRole(StrEnum):
     SEED = "seed"
     CONTEXT = "context"
 
 
-class CitationEdgeType(str, Enum):
+class CitationEdgeType(StrEnum):
     CITES = "cites"
     CITED_BY = "cited_by"
     SHARED_FOUNDATION = "shared_foundation"
     EXTENDS = "extends"
 
 
-class EvidenceLevel(str, Enum):
+class EvidenceLevel(StrEnum):
     DIRECT = "direct"
     INFERRED = "inferred"
 
 
-class ReviewVerdict(str, Enum):
+class ReviewVerdict(StrEnum):
     ACCEPT = "ACCEPT"
     REVISE = "REVISE"
 
 
-class LLMProvider(str, Enum):
+class LLMProvider(StrEnum):
     PRIMARY = "primary"
     SECONDARY = "secondary"
 
 
-class LLMRole(str, Enum):
+class LLMRole(StrEnum):
     SEARCH = "search"
     CURATION = "curation"
     STEERING = "steering"

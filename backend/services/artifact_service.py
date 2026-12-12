@@ -9,7 +9,9 @@ from models.papers import CuratedPaper
 
 class ArtifactService:
     def build_initial_artifact_status(self) -> dict[str, ArtifactStatusValue]:
-        return {artifact.value: ArtifactStatusValue.PENDING for artifact in ArtifactType}
+        return {
+            artifact.value: ArtifactStatusValue.PENDING for artifact in ArtifactType
+        }
 
     def build_method_comparison_table(
         self,
@@ -30,11 +32,15 @@ class ArtifactService:
                     analysis_quality=analysis.analysis_quality,
                     model_type=self._infer_model_type(analysis),
                     core_claim=analysis.core_claim,
-                    methodology_summary=analysis.methodology[0] if analysis.methodology else None,
+                    methodology_summary=analysis.methodology[0]
+                    if analysis.methodology
+                    else None,
                     datasets=analysis.datasets,
                     metrics=analysis.metrics,
                     benchmarks=analysis.benchmarks,
-                    primary_limitation=analysis.limitations[0] if analysis.limitations else None,
+                    primary_limitation=analysis.limitations[0]
+                    if analysis.limitations
+                    else None,
                 )
             )
         return rows
@@ -50,7 +56,12 @@ class ArtifactService:
             if part
         ).lower()
         keyword_map = {
-            "graph neural network": (r"\bgraph neural network\b", r"\bgnn\b", r"\bgcn\b", r"\bgat\b"),
+            "graph neural network": (
+                r"\bgraph neural network\b",
+                r"\bgnn\b",
+                r"\bgcn\b",
+                r"\bgat\b",
+            ),
             "transformer": (r"\btransformer\b", r"\bself-attention\b"),
             "diffusion model": (r"\bdiffusion\b",),
             "large language model": (r"\bllm\b", r"\blarge language model\b"),

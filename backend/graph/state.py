@@ -5,6 +5,7 @@ from typing import Any, TypedDict
 from models.analysis import MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
 from models.discovery import SteeringPreferences
+from models.enums import AllowedAction
 from models.papers import CuratedPaper, MethodExtractionRow, PaperMetadata
 from models.session import PendingInterrupt, SearchInterpretation
 from models.survey import (
@@ -14,7 +15,6 @@ from models.survey import (
     SurveySummary,
     ThemeCluster,
 )
-from models.enums import AllowedAction
 
 
 class AppGraphState(TypedDict, total=False):

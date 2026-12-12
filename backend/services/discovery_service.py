@@ -299,7 +299,7 @@ class DiscoveryService:
         if "arxiv.org/" not in url:
             return None
         suffix = url.split("arxiv.org/", maxsplit=1)[1]
-        if suffix.startswith("abs/") or suffix.startswith("pdf/"):
+        if suffix.startswith(("abs/", "pdf/")):
             paper_ref = suffix.split("/", maxsplit=1)[1]
             return paper_ref.split("?", maxsplit=1)[0].replace(".pdf", "")
         return None

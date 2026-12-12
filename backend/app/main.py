@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.config import get_settings
 from app.dependencies import ServiceContainer
@@ -17,7 +18,6 @@ from integrations.arxiv import ArxivClient
 from integrations.firecrawl import FirecrawlClient
 from integrations.llm import LLMRouter, PrimaryHFChatClient, SecondaryHFChatClient
 from integrations.semantic_scholar import SemanticScholarClient
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from persistence.cleanup import cleanup_expired_sessions
 from persistence.database import DatabaseManager
 from persistence.session_store import SessionStore

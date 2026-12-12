@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 
-from graph.state import AppGraphState
 from graph.commands import GraphCommand
+from graph.state import AppGraphState
 from models.discovery import SteeringPreferences
 from models.enums import AllowedAction, CheckpointType, PhaseType, SessionStatus
 from models.session import PendingInterrupt, SearchInterpretation

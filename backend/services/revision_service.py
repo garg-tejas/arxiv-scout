@@ -4,7 +4,9 @@ from models.survey import SurveyRevisionRequest
 
 
 class RevisionService:
-    def validate_revisions(self, revision_request: SurveyRevisionRequest) -> dict[str, str]:
+    def validate_revisions(
+        self, revision_request: SurveyRevisionRequest
+    ) -> dict[str, str]:
         revisions: dict[str, str] = {}
         for item in revision_request.revisions:
             section_id = item.section_id.strip()

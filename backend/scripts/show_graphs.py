@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -118,7 +117,9 @@ def _render_mermaid(compiled_graph) -> str:
     )
 
 
-def _print_graph(name: str, compiled_graph, *, checkpoints: list[str], hitl_points: list[str]) -> None:
+def _print_graph(
+    name: str, compiled_graph, *, checkpoints: list[str], hitl_points: list[str]
+) -> None:
     print(f"## {name}")
     print()
     print("### Mermaid")
@@ -126,7 +127,9 @@ def _print_graph(name: str, compiled_graph, *, checkpoints: list[str], hitl_poin
     print(_render_mermaid(compiled_graph).rstrip())
     print("```")
     print()
-    print(f"Checkpoints: {', '.join(checkpoints) if checkpoints else 'none inside this graph'}")
+    print(
+        f"Checkpoints: {', '.join(checkpoints) if checkpoints else 'none inside this graph'}"
+    )
     print(f"HITL points: {', '.join(hitl_points) if hitl_points else 'none'}")
     print()
 
@@ -182,7 +185,9 @@ def main() -> int:
                 "Analysis",
                 analysis_graph,
                 checkpoints=[],
-                hitl_points=["analysis_selection (session-level checkpoint, outside the graph)"],
+                hitl_points=[
+                    "analysis_selection (session-level checkpoint, outside the graph)"
+                ],
             )
 
         if args.graph in ("all", "survey"):
