@@ -9,6 +9,7 @@ from integrations.http_retry import (
     get_with_rate_limit_retries,
     retry_wait_seconds,
 )
+from integrations.semantic_scholar import SemanticScholarClient
 
 FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -108,6 +109,51 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_errors_are_not_retried(self):
         with self.assertRaises(httpx.HTTPStatusError):
             await self.run_with([500, 200])
+
+
+class SemanticScholarTests(unittest.IsolatedAsyncioTestCase):
+    def client(self, handler) -> SemanticScholarClient:
+        client = SemanticScholarClient(
+            base_url="http://s2.test/graph/v1/",
+            api_key="secret",
+            min_interval_seconds=0,
+            max_retries=2,
+            backoff_seconds=0.1,
+        )
+        client._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            headers={"x-api-key": "secret"},
+        )
+        self.addAsyncCleanup(client.aclose)
+        return client
+
+    async def test_search_returns_data_and_sends_query_and_key(self):
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"data": [{"paperId": "a"}]})
+
+        papers = await self.client(handler).search("graph", limit=5)
+        self.assertEqual(papers, [{"paperId": "a"}])
+        self.assertEqual(seen[0].url.path, "/graph/v1/paper/search")
+        self.assertEqual(seen[0].url.params["limit"], "5")
+        self.assertEqual(seen[0].headers["x-api-key"], "secret")
+
+    async def test_paper_id_is_path_encoded_and_rate_limits_are_retried(self):
+        calls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.raw_path.decode().split("?")[0])
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"retry-after": "0"})
+            return httpx.Response(200, json={"paperId": "x"})
+
+        with mock.patch("integrations.http_retry.asyncio.sleep", new=mock.AsyncMock()):
+            context = await self.client(handler).get_paper_context("ARXIV:2401/0001")
+        self.assertEqual(context, {"paperId": "x"})
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].endswith("/paper/ARXIV%3A2401%2F0001"))
 
 
 if __name__ == "__main__":
