@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  ApiError,
   approveSurvey,
   confirmTopic,
   createSession,
@@ -22,6 +23,29 @@ import { SurveyView } from "./views/survey/SurveyView";
 import { WorkspaceShell } from "./components/WorkspaceShell";
 import { placeholderSnapshot } from "./lib/emptySnapshot";
 
+const SESSION_STORAGE_KEY = "arxiv-scout-session-id";
+const STREAM_ERROR = "Session stream disconnected.";
+
+async function openSession(): Promise<{ sessionId: string; snapshot: SessionSnapshot }> {
+  const stored = window.localStorage.getItem(SESSION_STORAGE_KEY);
+  if (stored) {
+    try {
+      return { sessionId: stored, snapshot: await getSession(stored) };
+    } catch (error) {
+      // An expired or unknown session starts a fresh one; other failures surface.
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    }
+  }
+  const created = await createSession();
+  window.localStorage.setItem(SESSION_STORAGE_KEY, created.session_id);
+  return { sessionId: created.session_id, snapshot: await getSession(created.session_id) };
+}
+
+// Snapshots can arrive out of order (action response vs. stream refresh); keep the newest.
+function newest(current: SessionSnapshot, next: SessionSnapshot): SessionSnapshot {
+  if (current.session_id !== next.session_id) return next;
+  return Date.parse(next.last_updated_at) >= Date.parse(current.last_updated_at) ? next : current;
+}
 
 export function App() {
   const [snapshot, setSnapshot] = useState<SessionSnapshot>(placeholderSnapshot);
@@ -40,10 +64,7 @@ export function App() {
         setBusy(true);
         setErrorMessage(null);
         // React StrictMode may subscribe twice; reuse one session-creation request.
-        bootstrapPromise.current ??= createSession().then(async (created) => ({
-          sessionId: created.session_id,
-          snapshot: await getSession(created.session_id),
-        }));
+        bootstrapPromise.current ??= openSession();
         const result = await bootstrapPromise.current;
         if (!cancelled) {
           setSessionId(result.sessionId);
@@ -77,15 +98,22 @@ export function App() {
       setStreamEvents((current: StreamEvent[]) => [event, ...current].slice(0, 10));
       try {
         const nextSnapshot = await getSession(sessionId);
-        setSnapshot(nextSnapshot);
+        setSnapshot((current) => newest(current, nextSnapshot));
       } catch (error) {
         setErrorMessage(error instanceof Error ? error.message : "Failed to refresh session snapshot.");
       }
     };
+    const clearStreamError = () => setErrorMessage((current) => (current === STREAM_ERROR ? null : current));
 
-    stream.connect(sessionId, handleStreamEvent, () => {
-      setErrorMessage("Session stream disconnected.");
-    });
+    stream.connect(
+      sessionId,
+      (event) => {
+        clearStreamError();
+        return handleStreamEvent(event);
+      },
+      () => setErrorMessage(STREAM_ERROR),
+      clearStreamError,
+    );
 
     return () => {
       stream.disconnect();
@@ -97,9 +125,15 @@ export function App() {
       setBusy(true);
       setErrorMessage(null);
       const nextSnapshot = await action();
-      setSnapshot(nextSnapshot);
+      setSnapshot((current) => newest(current, nextSnapshot));
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Request failed.");
+      if (sessionId) {
+        // A failed step still changes server state (it returns to its checkpoint).
+        void getSession(sessionId)
+          .then((latest) => setSnapshot((current) => newest(current, latest)))
+          .catch(() => undefined);
+      }
     } finally {
       setBusy(false);
     }

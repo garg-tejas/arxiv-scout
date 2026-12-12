@@ -190,6 +190,10 @@ export function AnalysisView({
           <strong>{snapshot.analysis_summary.degraded_paper_ids.length}</strong>
         </article>
         <article className="summary-tile">
+          <span className="stat-label">Failed</span>
+          <strong>{snapshot.analysis_summary.failed_paper_ids.length}</strong>
+        </article>
+        <article className="summary-tile">
           <span className="stat-label">Context Nodes</span>
           <strong>{snapshot.analysis_summary.retained_context_node_count}</strong>
         </article>

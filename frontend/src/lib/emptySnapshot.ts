@@ -25,6 +25,7 @@ export const placeholderSnapshot: SessionSnapshot = {
     selected_paper_ids: [],
     completed: false,
     degraded_paper_ids: [],
+    failed_paper_ids: [],
     comparison_row_count: 0,
     retained_context_node_count: 0,
     lineage_path_count: 0,

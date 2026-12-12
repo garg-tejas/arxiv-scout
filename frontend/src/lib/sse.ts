@@ -17,8 +17,10 @@ export class SessionStream {
     sessionId: string,
     onEvent: (event: StreamEvent) => void,
     onError?: (event: Event) => void,
+    onOpen?: () => void,
   ) {
     this.eventSource = new EventSource(`${API_BASE}/sessions/${sessionId}/stream`);
+    this.eventSource.onopen = () => onOpen?.();
     const handleMessage = (event: MessageEvent<string>) => {
       try {
         onEvent(JSON.parse(event.data) as StreamEvent);

@@ -146,6 +146,7 @@ export interface AnalysisSummary {
   selected_paper_ids: string[];
   completed: boolean;
   degraded_paper_ids: string[];
+  failed_paper_ids: string[];
   comparison_row_count: number;
   retained_context_node_count: number;
   lineage_path_count: number;
@@ -237,29 +238,53 @@ export interface StreamEvent {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
-async function parseSnapshot(response: Response): Promise<SessionSnapshot> {
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+// FastAPI reports failures as {"detail": "..."}; validation errors use a list.
+async function readError(response: Response): Promise<ApiError> {
+  let detail = `Request failed (${response.status})`;
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string") {
+      detail = body.detail;
+    } else if (Array.isArray(body.detail) && body.detail[0]?.msg) {
+      detail = body.detail[0].msg;
+    }
+  } catch {
+    // The body was not JSON; keep the status-based message.
+  }
+  return new ApiError(detail, response.status);
+}
+
+async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
+    throw await readError(response);
   }
   return response.json();
+}
+
+function parseSnapshot(response: Response): Promise<SessionSnapshot> {
+  return parseJson<SessionSnapshot>(response);
 }
 
 export async function createSession(): Promise<CreateSessionResponse> {
   const response = await fetch(`${API_BASE}/sessions`, {
     method: "POST",
   });
-  if (!response.ok) {
-    throw new Error(`Failed to create session: ${response.status}`);
-  }
-  return response.json();
+  return parseJson<CreateSessionResponse>(response);
 }
 
 export async function getSession(sessionId: string): Promise<SessionSnapshot> {
   const response = await fetch(`${API_BASE}/sessions/${sessionId}`);
-  if (!response.ok) {
-    throw new Error(`Failed to load session: ${response.status}`);
-  }
-  return response.json();
+  return parseSnapshot(response);
 }
 
 export async function startTopic(sessionId: string, topic: string): Promise<SessionSnapshot> {
@@ -367,7 +392,7 @@ export async function approveSurvey(sessionId: string): Promise<SessionSnapshot>
 export async function getSurveyMarkdown(sessionId: string): Promise<string> {
   const response = await fetch(`${API_BASE}/sessions/${sessionId}/survey.md`);
   if (!response.ok) {
-    throw new Error(`Failed to load survey markdown: ${response.status}`);
+    throw await readError(response);
   }
   return response.text();
 }
