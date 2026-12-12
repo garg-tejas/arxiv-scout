@@ -44,17 +44,7 @@ class DatabaseManager:
                 FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
             );
 
-            CREATE TABLE IF NOT EXISTS graph_checkpoints (
-                checkpoint_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                phase TEXT NOT NULL,
-                checkpoint_key TEXT NOT NULL,
-                state_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(session_id, phase, checkpoint_key),
-                FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
-            );
+            DROP TABLE IF EXISTS graph_checkpoints;
             """
         )
         await self.connection.commit()

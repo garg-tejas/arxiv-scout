@@ -1,0 +1,349 @@
+"""The real app, store and graphs driven over HTTP; only external services are fake."""
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from models.analysis import PaperAnalysis
+from models.discovery import CurationBatchResult
+from models.enums import ReviewVerdict
+from models.session import SearchInterpretation
+from models.survey import SurveyBrief, SurveySectionDraft, ThemeClusterBatch
+from tests.support import SHORTLIST_IDS, Harness
+
+
+class SessionFlowCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.h = Harness(Path(tmp.name))
+        await self.h.start()
+        self.addAsyncCleanup(self.h.stop)
+
+
+class FullSessionTests(SessionFlowCase):
+    async def test_session_runs_from_topic_to_approved_survey(self):
+        h = self.h
+        sid = await h.new_session()
+
+        topic = await h.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
+        self.assertEqual(topic.json()["current_checkpoint"], "topic_confirmation")
+
+        confirm = await h.post(
+            f"/sessions/{sid}/discovery/confirm", {"confirmed": True}
+        )
+        shortlist = confirm.json()
+        self.assertEqual(shortlist["current_checkpoint"], "shortlist_review")
+        self.assertEqual(
+            [p["paper_id"] for p in shortlist["latest_shortlist"]], SHORTLIST_IDS
+        )
+        self.assertEqual(
+            shortlist["latest_shortlist"][0]["title"], "arXiv title 2401.00000"
+        )
+        self.assertEqual(len(h.arxiv.calls), 1, "arXiv is queried once, in a batch")
+
+        approved = await h.client.put(
+            f"/sessions/{sid}/discovery/approved-papers",
+            json={"paper_ids": SHORTLIST_IDS[:3]},
+        )
+        self.assertEqual(approved.json()["approved_papers"], SHORTLIST_IDS[:3])
+        self.assertEqual(
+            [p["paper_id"] for p in approved.json()["approved_paper_details"]],
+            SHORTLIST_IDS[:3],
+        )
+
+        nudged = await h.post(
+            f"/sessions/{sid}/discovery/nudge", {"text": "more on efficiency"}
+        )
+        self.assertEqual(
+            nudged.json()["steering_preferences"]["emphasize"], ["efficiency"]
+        )
+        self.assertEqual(
+            len(nudged.json()["approved_paper_details"]), 3, "approvals survive a nudge"
+        )
+
+        analysis = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        body = analysis.json()
+        self.assertEqual(body["status"], "idle")
+        self.assertEqual(body["allowed_actions"], ["start_survey"])
+        self.assertEqual(
+            [a["paper_id"] for a in body["paper_analyses"]], SHORTLIST_IDS[:3]
+        )
+        self.assertEqual(body["analysis_summary"]["failed_paper_ids"], [])
+        self.assertEqual(
+            body["analysis_summary"]["degraded_paper_ids"], SHORTLIST_IDS[:3]
+        )
+        self.assertTrue(
+            any(e["relation"] == "cites" for e in body["citation_graph"]["edges"])
+        )
+
+        brief = await h.post(f"/sessions/{sid}/survey/start", {})
+        self.assertEqual(brief.json()["current_checkpoint"], "survey_brief")
+
+        survey = await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+        document = survey.json()["final_survey_document"]
+        self.assertEqual(survey.json()["current_checkpoint"], "survey_review")
+        self.assertIn("## Conclusion", document["markdown"])
+
+        revised = await h.post(
+            f"/sessions/{sid}/survey/revise",
+            {"revisions": [{"section_id": "alpha", "feedback": "shorter"}]},
+        )
+        self.assertEqual(
+            [s["section_id"] for s in revised.json()["survey_sections"]],
+            [s["section_id"] for s in survey.json()["survey_sections"]],
+        )
+
+        done = await h.post(f"/sessions/{sid}/survey/approve")
+        self.assertEqual(done.json()["status"], "completed")
+        markdown = await h.client.get(f"/sessions/{sid}/survey.md")
+        self.assertIn("## References", markdown.text)
+
+        events = await h.container.store.get_events_after(sid, None)
+        ids = [e.id for e in events]
+        self.assertEqual(ids, sorted(ids))
+        self.assertIn("artifact_ready", {e.event_type.value for e in events})
+
+    async def test_more_papers_than_the_cap_asks_for_a_selection(self):
+        h = self.h
+        sid = await h.to_shortlist()
+        await h.client.put(
+            f"/sessions/{sid}/discovery/approved-papers",
+            json={"paper_ids": SHORTLIST_IDS},
+        )
+        asked = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(asked.json()["current_checkpoint"], "analysis_selection")
+
+        picked = await h.post(
+            f"/sessions/{sid}/analysis/start", {"paper_ids": SHORTLIST_IDS[:2]}
+        )
+        self.assertEqual(len(picked.json()["paper_analyses"]), 2)
+
+    async def test_one_failing_paper_does_not_fail_the_analysis(self):
+        h = self.h
+        h.llm.fail_prompt_containing = '"paper_id": "p1"'
+        sid = await h.to_analysed()
+        summary = (await h.snapshot(sid))["analysis_summary"]
+        self.assertEqual(summary["failed_paper_ids"], ["p1"])
+        self.assertEqual(summary["selected_paper_ids"], SHORTLIST_IDS[:3])
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(
+            [a["paper_id"] for a in snapshot["paper_analyses"]], ["p0", "p2"]
+        )
+
+    async def test_arxiv_and_citation_outages_degrade_instead_of_failing(self):
+        h = self.h
+        h.arxiv.fail = True
+        h.scholar.fail_context_for = {"p0"}
+        sid = await h.to_analysed()
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["status"], "idle")
+        self.assertEqual(snapshot["latest_shortlist"][0]["title"], "Scholar title p0")
+
+    async def test_every_paper_failing_is_an_error_that_can_be_retried(self):
+        h = self.h
+        h.llm.fail_schemas = {PaperAnalysis}
+        sid = await h.to_shortlist()
+        await h.client.put(
+            f"/sessions/{sid}/discovery/approved-papers", json={"paper_ids": ["p0"]}
+        )
+        failed = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(failed.status_code, 502)
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["status"], "error")
+        self.assertIn("start_analysis", snapshot["allowed_actions"])
+
+        h.llm.fail_schemas = set()
+        retried = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["status"], "idle")
+
+
+class FailureAndConcurrencyTests(SessionFlowCase):
+    async def test_failed_step_returns_to_its_checkpoint_without_leaking_detail(self):
+        h = self.h
+        sid = await h.new_session()
+        await h.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
+        h.llm.fail_schemas = {CurationBatchResult}
+
+        failed = await h.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
+        self.assertEqual(failed.status_code, 502)
+        self.assertNotIn("secret-detail", failed.text)
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["status"], "error")
+        self.assertEqual(snapshot["current_checkpoint"], "topic_confirmation")
+        self.assertEqual(snapshot["allowed_actions"], ["confirm_topic"])
+        events = await h.container.store.get_events_after(sid, None)
+        self.assertNotIn("secret-detail", str(events))
+
+        h.llm.fail_schemas = set()
+        retried = await h.post(
+            f"/sessions/{sid}/discovery/confirm", {"confirmed": True}
+        )
+        self.assertEqual(retried.json()["current_checkpoint"], "shortlist_review")
+
+    async def test_failed_nudge_keeps_shortlist_and_steering(self):
+        h = self.h
+        sid = await h.to_shortlist()
+        before = await h.snapshot(sid)
+        h.llm.fail_schemas = {CurationBatchResult}
+        failed = await h.post(
+            f"/sessions/{sid}/discovery/nudge", {"text": "efficiency"}
+        )
+        self.assertEqual(failed.status_code, 502)
+        after = await h.snapshot(sid)
+        self.assertEqual(after["latest_shortlist"], before["latest_shortlist"])
+        self.assertEqual(after["steering_preferences"], before["steering_preferences"])
+        self.assertIn("start_analysis", after["allowed_actions"])
+
+    async def test_second_submit_while_running_is_rejected(self):
+        h = self.h
+        sid = await h.new_session()
+        h.llm.gate = asyncio.Event()
+        h.llm.gated_schema = SearchInterpretation
+
+        first = asyncio.create_task(
+            h.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
+        )
+        for _ in range(100):
+            if (await h.snapshot(sid))["status"] == "running":
+                break
+            await asyncio.sleep(0.01)
+        second = await h.post(f"/sessions/{sid}/topic", {"topic": "another topic"})
+        self.assertEqual(second.status_code, 409)
+
+        h.llm.gate.set()
+        self.assertEqual((await first).status_code, 200)
+        self.assertEqual(h.llm.calls.count("SearchInterpretation"), 1)
+
+    async def test_sessions_left_running_by_a_crash_are_recovered(self):
+        h = self.h
+        sid = await h.to_shortlist()
+        snapshot = await h.container.context.load(sid)
+        from models.enums import PhaseType
+        from workflows import transitions
+
+        transitions.begin(snapshot, PhaseType.ANALYSIS)
+        await h.container.context.persist(snapshot)
+
+        self.assertEqual(await h.container.context.recover_interrupted(), 1)
+        recovered = await h.snapshot(sid)
+        self.assertEqual(recovered["status"], "error")
+        self.assertIn("start_analysis", recovered["allowed_actions"])
+
+    async def test_wrong_state_and_unknown_session_map_to_http_errors(self):
+        h = self.h
+        sid = await h.new_session()
+        self.assertEqual(
+            (
+                await h.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            (await h.post(f"/sessions/{sid}/survey/approve")).status_code, 409
+        )
+        self.assertEqual((await h.client.get("/sessions/nope")).status_code, 404)
+        self.assertEqual(
+            (await h.post("/sessions/nope/topic", {"topic": "graph"})).status_code, 404
+        )
+        self.assertEqual(
+            (await h.post(f"/sessions/{sid}/topic", {"topic": "x"})).status_code, 422
+        )
+
+    async def test_health_reports_database_state(self):
+        h = self.h
+        self.assertEqual((await h.client.get("/health")).json(), {"status": "ok"})
+        await h.container.database.close()
+        self.assertEqual((await h.client.get("/health")).status_code, 503)
+
+
+class SurveyBehaviourTests(SessionFlowCase):
+    async def _start(self, sid, **body):
+        return (
+            await self.h.post(f"/sessions/{sid}/survey/start", body or {"skip": True})
+        ).json()
+
+    @staticmethod
+    def _ids(snapshot):
+        return [s["section_id"] for s in snapshot["survey_sections"]]
+
+    async def test_revision_redrafts_only_the_target_and_keeps_order(self):
+        h = self.h
+        sid = await h.to_analysed()
+        before = await self._start(sid)
+        h.llm.calls.clear()
+        h.llm.themes = ["renamed", "changed"]
+
+        after = (
+            await h.post(
+                f"/sessions/{sid}/survey/revise",
+                {"revisions": [{"section_id": "alpha", "feedback": "shorter"}]},
+            )
+        ).json()
+
+        self.assertEqual(self._ids(after), self._ids(before))
+        self.assertNotIn(ThemeClusterBatch.__name__, h.llm.calls)
+        self.assertEqual(h.llm.calls.count(SurveySectionDraft.__name__), 1)
+        self.assertNotEqual(
+            after["survey_sections"][0]["content_markdown"],
+            before["survey_sections"][0]["content_markdown"],
+        )
+        self.assertEqual(
+            after["survey_sections"][1]["content_markdown"],
+            before["survey_sections"][1]["content_markdown"],
+        )
+
+    async def test_rerun_discards_previous_sections(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await self._start(sid)
+        h.llm.themes = ["gamma", "delta"]
+        again = await self._start(sid)
+        self.assertEqual(self._ids(again)[:2], ["gamma", "delta"])
+
+    async def test_reviewer_forces_at_most_two_redrafts_per_section(self):
+        h = self.h
+        h.llm.verdict = ReviewVerdict.REVISE
+        sid = await h.to_analysed()
+        survey = await self._start(sid)
+        self.assertTrue(
+            all(s["revision_count"] == 2 for s in survey["survey_sections"])
+        )
+        self.assertEqual(
+            h.llm.calls.count("SurveySectionDraft"), 3 * len(survey["survey_sections"])
+        )
+
+    async def test_failed_survey_can_be_restarted(self):
+        h = self.h
+        sid = await h.to_analysed()
+        for stage in (SurveyBrief, SurveySectionDraft):
+            h.llm.fail_schemas = {stage}
+            failed = await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+            self.assertEqual(failed.status_code, 502)
+            snapshot = await h.snapshot(sid)
+            self.assertEqual(snapshot["status"], "error")
+            self.assertEqual(snapshot["allowed_actions"], ["start_survey"])
+        h.llm.fail_schemas = set()
+        self.assertEqual(
+            (await self._start(sid))["current_checkpoint"], "survey_review"
+        )
+
+    async def test_failed_revision_keeps_the_survey_under_review(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await self._start(sid)
+        h.llm.fail_schemas = {SurveySectionDraft}
+        failed = await h.post(
+            f"/sessions/{sid}/survey/revise",
+            {"revisions": [{"section_id": "alpha", "feedback": "shorter"}]},
+        )
+        self.assertEqual(failed.status_code, 502)
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["current_checkpoint"], "survey_review")
+        self.assertIsNotNone(snapshot["final_survey_document"])
+
+
+if __name__ == "__main__":
+    unittest.main()

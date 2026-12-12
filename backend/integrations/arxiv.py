@@ -1,37 +1,25 @@
 from __future__ import annotations
 
-import asyncio
-import logging
-import time
+import re
 import xml.etree.ElementTree as ET
-from collections.abc import Awaitable, Callable
-from email.utils import parsedate_to_datetime
+from dataclasses import dataclass, field
 
 import httpx
 
+from integrations.http_retry import MinimumIntervalGate, get_with_rate_limit_retries
+
 ATOM_NAMESPACE = {"atom": "http://www.w3.org/2005/Atom"}
-logger = logging.getLogger(__name__)
+MAX_IDS_PER_REQUEST = 25
+_VERSION_SUFFIX = re.compile(r"v\d+$")
 
 
-class _ArxivRequestGate:
-    """Serialize arXiv calls and enforce minimum spacing between requests."""
-
-    def __init__(self, min_interval_seconds: float) -> None:
-        self._min_interval_seconds = max(min_interval_seconds, 0.0)
-        self._last_call_started_at = 0.0
-        self._lock = asyncio.Lock()
-
-    async def run(
-        self, operation: Callable[[], Awaitable[httpx.Response]]
-    ) -> httpx.Response:
-        async with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._last_call_started_at
-            sleep_for = self._min_interval_seconds - elapsed
-            if sleep_for > 0:
-                await asyncio.sleep(sleep_for)
-            self._last_call_started_at = time.monotonic()
-            return await operation()
+@dataclass(frozen=True, slots=True)
+class ArxivMetadata:
+    arxiv_id: str
+    title: str | None
+    abstract: str | None
+    year: int | None
+    authors: list[str] = field(default_factory=list)
 
 
 class ArxivClient:
@@ -47,88 +35,56 @@ class ArxivClient:
         self.max_retries = max(max_retries, 0)
         self.backoff_seconds = max(backoff_seconds, 0.1)
         self._client = httpx.AsyncClient(timeout=20.0)
-        self._request_gate = _ArxivRequestGate(
-            min_interval_seconds=min_interval_seconds
-        )
+        self._gate = MinimumIntervalGate(min_interval_seconds)
 
-    async def resolve_metadata(self, arxiv_id: str) -> dict | None:
-        response = await self._get_with_retries(params={"id_list": arxiv_id})
-
-        root = ET.fromstring(response.text)
-        entry = root.find("atom:entry", ATOM_NAMESPACE)
-        if entry is None:
-            return None
-
-        title = self._get_text(entry, "atom:title")
-        summary = self._get_text(entry, "atom:summary")
-        published = self._get_text(entry, "atom:published")
-        authors = [
-            {"name": author_name.text.strip()}
-            for author_name in entry.findall("atom:author/atom:name", ATOM_NAMESPACE)
-            if author_name.text
-        ]
-
-        year = None
-        if published:
-            year = int(published[:4])
-
-        return {
-            "arxiv_id": arxiv_id,
-            "title": title,
-            "abstract": summary,
-            "authors": authors,
-            "year": year,
-        }
-
-    async def _get_with_retries(
-        self,
-        *,
-        params: dict[str, str],
-    ) -> httpx.Response:
-        for attempt in range(self.max_retries + 1):
-            response = await self._request_gate.run(
-                lambda: self._client.get(self.api_url, params=params)
+    async def resolve_metadata(self, arxiv_ids: list[str]) -> dict[str, ArxivMetadata]:
+        """Look up papers in batches; ids arXiv does not return are absent."""
+        unique_ids = list(dict.fromkeys(arxiv_ids))
+        found: dict[str, ArxivMetadata] = {}
+        for start in range(0, len(unique_ids), MAX_IDS_PER_REQUEST):
+            batch = unique_ids[start : start + MAX_IDS_PER_REQUEST]
+            response = await get_with_rate_limit_retries(
+                lambda batch=batch: self._client.get(
+                    self.api_url,
+                    params={"id_list": ",".join(batch), "max_results": len(batch)},
+                ),
+                gate=self._gate,
+                max_retries=self.max_retries,
+                backoff_seconds=self.backoff_seconds,
+                label="arXiv",
             )
-
-            if response.status_code != 429:
-                response.raise_for_status()
-                return response
-
-            if attempt >= self.max_retries:
-                response.raise_for_status()
-
-            wait_seconds = self._retry_wait_seconds(response, attempt)
-            logger.warning(
-                "arXiv rate limited (429) for params=%s; retry %d/%d in %.2fs",
-                params,
-                attempt + 1,
-                self.max_retries,
-                wait_seconds,
-            )
-            await asyncio.sleep(wait_seconds)
-
-        raise RuntimeError("Unexpected retry flow in ArxivClient._get_with_retries")
-
-    def _retry_wait_seconds(self, response: httpx.Response, attempt: int) -> float:
-        retry_after = response.headers.get("retry-after")
-        if retry_after:
-            try:
-                return max(float(retry_after), 0.5)
-            except ValueError:
-                try:
-                    retry_dt = parsedate_to_datetime(retry_after)
-                    now = time.time()
-                    return max(retry_dt.timestamp() - now, 0.5)
-                except Exception:
-                    pass
-        return self.backoff_seconds * (2**attempt)
+            found.update(parse_feed(response.text))
+        return found
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    @staticmethod
-    def _get_text(entry: ET.Element, path: str) -> str | None:
-        node = entry.find(path, ATOM_NAMESPACE)
-        if node is None or node.text is None:
-            return None
-        return " ".join(node.text.split())
+
+def parse_feed(xml_text: str) -> dict[str, ArxivMetadata]:
+    root = ET.fromstring(xml_text)
+    papers: dict[str, ArxivMetadata] = {}
+    for entry in root.findall("atom:entry", ATOM_NAMESPACE):
+        entry_id = _text(entry, "atom:id")
+        if not entry_id:
+            continue
+        arxiv_id = _VERSION_SUFFIX.sub("", entry_id.rsplit("/abs/", 1)[-1])
+        published = _text(entry, "atom:published")
+        papers[arxiv_id] = ArxivMetadata(
+            arxiv_id=arxiv_id,
+            title=_text(entry, "atom:title"),
+            abstract=_text(entry, "atom:summary"),
+            year=int(published[:4]) if published else None,
+            authors=[
+                name.text.strip()
+                for name in entry.findall("atom:author/atom:name", ATOM_NAMESPACE)
+                if name.text
+            ],
+        )
+    return papers
+
+
+def _text(entry: ET.Element, path: str) -> str | None:
+    node = entry.find(path, ATOM_NAMESPACE)
+    if node is None or node.text is None:
+        return None
+    return " ".join(node.text.split())

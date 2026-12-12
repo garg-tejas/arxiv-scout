@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel, Field
 
 from models.analysis import AnalysisSummary, MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
+from models.clock import utc_now
 from models.discovery import SteeringPreferences
 from models.enums import (
     AllowedAction,
@@ -24,14 +25,18 @@ from models.survey import (
 )
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 class PendingInterrupt(BaseModel):
     checkpoint: CheckpointType
     message: str
     expected_action_types: list[AllowedAction] = Field(default_factory=list)
+
+
+class ResumePoint(BaseModel):
+    """Where the session returns to if the running operation fails or is interrupted."""
+
+    checkpoint: CheckpointType = CheckpointType.NONE
+    pending_interrupt: PendingInterrupt | None = None
+    allowed_actions: list[AllowedAction] = Field(default_factory=list)
 
 
 class SearchInterpretation(BaseModel):
@@ -46,6 +51,7 @@ class SessionSnapshot(BaseModel):
     current_checkpoint: CheckpointType = CheckpointType.NONE
     pending_interrupt: PendingInterrupt | None = None
     allowed_actions: list[AllowedAction] = Field(default_factory=list)
+    resume_point: ResumePoint | None = None
     topic: str | None = None
     search_interpretation: SearchInterpretation | None = None
     steering_preferences: SteeringPreferences = Field(

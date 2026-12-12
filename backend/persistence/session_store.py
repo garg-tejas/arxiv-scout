@@ -113,42 +113,15 @@ class SessionStore:
             events.append(StreamEvent.model_validate(payload))
         return events
 
-    async def upsert_graph_checkpoint(
-        self,
-        *,
-        session_id: str,
-        phase: str,
-        checkpoint_key: str,
-        state: dict,
-        created_at: datetime,
-        updated_at: datetime,
-    ) -> None:
-        await self.database.connection.execute(
-            """
-            INSERT INTO graph_checkpoints (
-                session_id,
-                phase,
-                checkpoint_key,
-                state_json,
-                created_at,
-                updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_id, phase, checkpoint_key)
-            DO UPDATE SET
-                state_json = excluded.state_json,
-                updated_at = excluded.updated_at
-            """,
-            (
-                session_id,
-                phase,
-                checkpoint_key,
-                json.dumps(state),
-                created_at.isoformat(),
-                updated_at.isoformat(),
-            ),
+    async def list_snapshots(self) -> list[SessionSnapshot]:
+        cursor = await self.database.connection.execute(
+            "SELECT snapshot_json FROM sessions"
         )
-        await self.database.connection.commit()
+        rows = await cursor.fetchall()
+        return [SessionSnapshot.model_validate_json(r["snapshot_json"]) for r in rows]
+
+    async def ping(self) -> None:
+        await self.database.connection.execute("SELECT 1")
 
     async def delete_expired_sessions(self, cutoff: datetime) -> int:
         cursor = await self.database.connection.execute(

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from typing import Any
 
-from integrations.arxiv import ArxivClient
+import httpx
+
+from integrations.arxiv import ArxivClient, ArxivMetadata
 from integrations.llm import LLMRouter
 from integrations.semantic_scholar import SemanticScholarClient
 from models.discovery import CurationBatchResult, SteeringPreferences
@@ -13,8 +17,17 @@ from models.session import SearchInterpretation
 from prompts.curation import CURATION_AGENT_SYSTEM_PROMPT, build_curation_user_prompt
 from prompts.search import SEARCH_AGENT_SYSTEM_PROMPT, build_search_user_prompt
 from prompts.steering import STEERING_AGENT_SYSTEM_PROMPT, build_steering_user_prompt
+from services.text import collapse_whitespace, dedupe_strings
 
 logger = logging.getLogger(__name__)
+
+MIN_SEARCH_ANGLES = 3
+MAX_SEARCH_ANGLES = 4
+ABSTRACT_PROMPT_CHARS = 900
+
+
+class DiscoveryError(RuntimeError):
+    """The model returned a discovery result that cannot be used."""
 
 
 class DiscoveryService:
@@ -34,164 +47,101 @@ class DiscoveryService:
         self.shortlist_size = shortlist_size
 
     async def interpret_topic(self, topic: str) -> SearchInterpretation:
-        normalized_topic = " ".join(topic.split()).strip()
         interpretation = await self.llm_router.generate_structured(
             role=LLMRole.SEARCH,
             system_prompt=SEARCH_AGENT_SYSTEM_PROMPT,
-            user_prompt=build_search_user_prompt(normalized_topic),
+            user_prompt=build_search_user_prompt(collapse_whitespace(topic)),
             schema_type=SearchInterpretation,
         )
-        return self._finalize_interpretation(interpretation)
-
-    @staticmethod
-    def _finalize_interpretation(
-        interpretation: SearchInterpretation,
-    ) -> SearchInterpretation:
-        normalized_topic = " ".join(
-            (interpretation.normalized_topic or "").split()
-        ).strip()
-        seen: set[str] = set()
-        search_angles: list[str] = []
-        for angle in interpretation.search_angles:
-            cleaned = " ".join(angle.split()).strip()
-            if not cleaned:
-                continue
-            key = cleaned.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            search_angles.append(cleaned)
-
-        if not normalized_topic or len(search_angles) < 3 or len(search_angles) > 4:
-            raise ValueError(
-                "LLM topic interpretation did not return 3-4 distinct search angles."
+        normalized_topic = collapse_whitespace(interpretation.normalized_topic or "")
+        angles = dedupe_strings(interpretation.search_angles)
+        if not (
+            normalized_topic and MIN_SEARCH_ANGLES <= len(angles) <= MAX_SEARCH_ANGLES
+        ):
+            raise DiscoveryError(
+                f"Topic interpretation needs {MIN_SEARCH_ANGLES}-{MAX_SEARCH_ANGLES} "
+                f"distinct search angles; got {len(angles)}."
             )
-
         return SearchInterpretation(
-            normalized_topic=normalized_topic,
-            search_angles=search_angles,
+            normalized_topic=normalized_topic, search_angles=angles
         )
 
     async def merge_steering_preferences(
-        self,
-        *,
-        current: SteeringPreferences,
-        nudge_text: str,
+        self, *, current: SteeringPreferences, nudge_text: str
     ) -> SteeringPreferences:
-        normalized_nudge = " ".join(nudge_text.split()).strip()
-        if not normalized_nudge:
-            raise ValueError("Nudge text cannot be empty.")
-
-        current_json = json.dumps(current.model_dump(mode="json"), indent=2)
+        nudge = collapse_whitespace(nudge_text)
+        if not nudge:
+            raise DiscoveryError("Nudge text cannot be empty.")
         merged = await self.llm_router.generate_structured(
             role=LLMRole.STEERING,
             system_prompt=STEERING_AGENT_SYSTEM_PROMPT,
-            user_prompt=build_steering_user_prompt(current_json, normalized_nudge),
+            user_prompt=build_steering_user_prompt(
+                json.dumps(current.model_dump(mode="json"), indent=2), nudge
+            ),
             schema_type=SteeringPreferences,
         )
-        return self._normalize_preferences(merged)
+        return _normalize_preferences(merged)
 
-    async def fetch_candidates(
-        self,
-        *,
-        interpretation: SearchInterpretation,
-        steering_preferences: SteeringPreferences,
-    ) -> list[PaperMetadata]:
-        raw_candidates: list[dict] = []
-        for angle in self._build_queries(interpretation, steering_preferences):
-            raw_candidates.extend(
-                await self.semantic_scholar_client.search(
-                    angle, limit=self.results_per_angle
-                )
-            )
-        return await self._enrich_and_filter(raw_candidates)
-
-    async def curate_shortlist(
+    async def build_shortlist(
         self,
         *,
         topic: str,
         interpretation: SearchInterpretation,
-        papers: list[PaperMetadata],
-        steering_preferences: SteeringPreferences,
+        steering: SteeringPreferences,
     ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
-        return await self._curate(
-            topic=topic,
-            interpretation=interpretation,
-            papers=papers,
-            steering_preferences=steering_preferences,
-        )
+        candidates = await self._fetch_candidates(interpretation, steering)
+        batch = await self._curate(topic, interpretation, steering, candidates)
+        return self._finalize_shortlist(candidates, batch)
 
-    async def _enrich_and_filter(
-        self, raw_candidates: list[dict]
+    async def _fetch_candidates(
+        self, interpretation: SearchInterpretation, steering: SteeringPreferences
     ) -> list[PaperMetadata]:
-        deduped: dict[str, PaperMetadata] = {}
-        for candidate in raw_candidates:
-            paper = await self._to_paper_metadata(candidate)
-            if paper is None:
-                continue
-            key = paper.arxiv_id or paper.paper_id
-            if key not in deduped:
-                deduped[key] = paper
-        return list(deduped.values())
-
-    async def _to_paper_metadata(self, candidate: dict) -> PaperMetadata | None:
-        arxiv_id = self._extract_arxiv_id(candidate)
-        if arxiv_id is None:
-            return None
-
-        enriched: dict | None = None
-        try:
-            enriched = await self.arxiv_client.resolve_metadata(arxiv_id)
-        except Exception as exc:
-            logger.warning(
-                "arXiv enrichment failed for %s; using Semantic Scholar metadata fallback: %s",
-                arxiv_id,
-                exc,
+        queries = _build_queries(interpretation, steering)
+        results = await asyncio.gather(
+            *(
+                self.semantic_scholar_client.search(q, limit=self.results_per_angle)
+                for q in queries
             )
-        authors = candidate.get("authors") or []
-        author_models = [
-            Author(name=author.get("name", "Unknown")) for author in authors
+        )
+        by_arxiv_id: dict[str, dict[str, Any]] = {}
+        for raw in (item for result in results for item in result):
+            arxiv_id = _extract_arxiv_id(raw)
+            if arxiv_id and arxiv_id not in by_arxiv_id:
+                by_arxiv_id[arxiv_id] = raw
+        enrichment = await self._resolve_arxiv(list(by_arxiv_id))
+        return [
+            _to_paper(arxiv_id, raw, enrichment.get(arxiv_id))
+            for arxiv_id, raw in by_arxiv_id.items()
         ]
 
-        paper = PaperMetadata(
-            paper_id=candidate.get("paperId") or arxiv_id,
-            arxiv_id=arxiv_id,
-            title=candidate.get("title") or "",
-            abstract=candidate.get("abstract"),
-            authors=author_models,
-            year=candidate.get("year"),
-            citation_count=candidate.get("citationCount"),
-        )
-
-        if enriched:
-            paper.title = enriched.get("title") or paper.title
-            paper.abstract = enriched.get("abstract") or paper.abstract
-            if enriched.get("authors"):
-                paper.authors = [
-                    Author.model_validate(author) for author in enriched["authors"]
-                ]
-            paper.year = enriched.get("year") or paper.year
-        return paper
+    async def _resolve_arxiv(self, arxiv_ids: list[str]) -> dict[str, ArxivMetadata]:
+        try:
+            return await self.arxiv_client.resolve_metadata(arxiv_ids)
+        except (httpx.HTTPError, ValueError):
+            logger.warning(
+                "arXiv enrichment failed; using Semantic Scholar metadata",
+                exc_info=True,
+            )
+            return {}
 
     async def _curate(
         self,
-        *,
         topic: str,
         interpretation: SearchInterpretation,
+        steering: SteeringPreferences,
         papers: list[PaperMetadata],
-        steering_preferences: SteeringPreferences,
-    ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
-        prompt_payload = {
+    ) -> CurationBatchResult:
+        payload = {
             "topic": topic,
             "normalized_topic": interpretation.normalized_topic,
             "search_angles": interpretation.search_angles,
-            "steering_preferences": steering_preferences.model_dump(mode="json"),
+            "steering_preferences": steering.model_dump(mode="json"),
             "shortlist_size": self.shortlist_size,
             "candidate_papers": [
                 {
                     "paper_id": paper.paper_id,
                     "title": paper.title,
-                    "abstract": self._truncate(paper.abstract),
+                    "abstract": _truncate(paper.abstract, ABSTRACT_PROMPT_CHARS),
                     "year": paper.year,
                     "citation_count": paper.citation_count,
                     "authors": [author.name for author in paper.authors[:8]],
@@ -199,159 +149,113 @@ class DiscoveryService:
                 for paper in papers
             ],
         }
-        batch = await self.llm_router.generate_structured(
+        return await self.llm_router.generate_structured(
             role=LLMRole.CURATION,
             system_prompt=CURATION_AGENT_SYSTEM_PROMPT,
-            user_prompt=build_curation_user_prompt(
-                json.dumps(prompt_payload, indent=2)
-            ),
+            user_prompt=build_curation_user_prompt(json.dumps(payload, indent=2)),
             schema_type=CurationBatchResult,
         )
-        return self._finalize_curated_shortlist(
-            papers=papers,
-            batch=batch,
-        )
 
-    @staticmethod
-    def _normalize_preferences(preferences: SteeringPreferences) -> SteeringPreferences:
-        def normalize_values(values: list[str]) -> list[str]:
-            seen: set[str] = set()
-            normalized_values: list[str] = []
-            for value in values:
-                cleaned = " ".join(value.split()).strip().lower()
-                if not cleaned or cleaned in seen:
-                    continue
-                seen.add(cleaned)
-                normalized_values.append(cleaned)
-            return normalized_values
-
-        include = normalize_values(preferences.include)
-        exclude = normalize_values(preferences.exclude)
-        emphasize = normalize_values(preferences.emphasize)
-
-        exclude_set = set(exclude)
-        include = [value for value in include if value not in exclude_set]
-        emphasize = [value for value in emphasize if value not in exclude_set]
-        return SteeringPreferences(
-            include=include,
-            exclude=exclude,
-            emphasize=emphasize,
-        )
-
-    def _finalize_curated_shortlist(
-        self,
-        *,
-        papers: list[PaperMetadata],
-        batch: CurationBatchResult,
+    def _finalize_shortlist(
+        self, papers: list[PaperMetadata], batch: CurationBatchResult
     ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
-        paper_map = {paper.paper_id: paper for paper in papers}
-        curated: list[CuratedPaper] = []
-        method_rows: list[MethodExtractionRow] = []
-        seen: set[str] = set()
-
-        for candidate in batch.shortlisted_papers:
-            if candidate.paper_id in seen:
+        by_id = {paper.paper_id: paper for paper in papers}
+        curated: dict[str, CuratedPaper] = {}
+        rows: dict[str, MethodExtractionRow] = {}
+        for pick in batch.shortlisted_papers:
+            paper = by_id.get(pick.paper_id)
+            if paper is None or pick.paper_id in curated:
                 continue
-            paper = paper_map.get(candidate.paper_id)
-            if paper is None:
-                continue
-            seen.add(candidate.paper_id)
-            curated.append(
-                CuratedPaper(
-                    **paper.model_dump(),
-                    score=round(candidate.score, 4),
-                    rationale=candidate.rationale.strip(),
-                )
+            curated[pick.paper_id] = CuratedPaper(
+                **paper.model_dump(),
+                score=round(pick.score, 4),
+                rationale=pick.rationale.strip(),
             )
-            method_rows.append(
-                MethodExtractionRow(
-                    paper_id=candidate.paper_id,
-                    model_type=candidate.model_type,
-                    dataset=candidate.dataset,
-                    metrics=self._normalize_strings(candidate.metrics),
-                    benchmarks=self._normalize_strings(candidate.benchmarks),
-                )
+            rows[pick.paper_id] = MethodExtractionRow(
+                paper_id=pick.paper_id,
+                model_type=pick.model_type,
+                dataset=pick.dataset,
+                metrics=dedupe_strings(pick.metrics),
+                benchmarks=dedupe_strings(pick.benchmarks),
             )
-
-        curated.sort(
-            key=lambda paper: (
-                paper.score or 0.0,
-                paper.citation_count or 0,
-                paper.year or 0,
-            ),
+        ranked = sorted(
+            curated.values(),
+            key=lambda p: (p.score or 0.0, p.citation_count or 0, p.year or 0),
             reverse=True,
-        )
-        shortlisted_papers = curated[: self.shortlist_size]
-        shortlisted_ids = {paper.paper_id for paper in shortlisted_papers}
-        shortlisted_rows = [
-            row for row in method_rows if row.paper_id in shortlisted_ids
-        ]
-        return shortlisted_papers, shortlisted_rows
+        )[: self.shortlist_size]
+        return ranked, [rows[paper.paper_id] for paper in ranked]
 
-    @staticmethod
-    def _extract_arxiv_id(candidate: dict) -> str | None:
-        external_ids = candidate.get("externalIds") or {}
-        arxiv_id = external_ids.get("ArXiv") or external_ids.get("Arxiv")
-        if arxiv_id:
-            return arxiv_id.strip()
 
-        url = candidate.get("url") or ""
-        if "arxiv.org/" not in url:
-            return None
-        suffix = url.split("arxiv.org/", maxsplit=1)[1]
-        if suffix.startswith(("abs/", "pdf/")):
-            paper_ref = suffix.split("/", maxsplit=1)[1]
-            return paper_ref.split("?", maxsplit=1)[0].replace(".pdf", "")
+def _normalize_preferences(preferences: SteeringPreferences) -> SteeringPreferences:
+    exclude = dedupe_strings(preferences.exclude, lowercase=True)
+    blocked = set(exclude)
+    return SteeringPreferences(
+        include=[
+            v
+            for v in dedupe_strings(preferences.include, lowercase=True)
+            if v not in blocked
+        ],
+        exclude=exclude,
+        emphasize=[
+            v
+            for v in dedupe_strings(preferences.emphasize, lowercase=True)
+            if v not in blocked
+        ],
+    )
+
+
+def _extract_arxiv_id(candidate: dict[str, Any]) -> str | None:
+    external_ids = candidate.get("externalIds") or {}
+    arxiv_id = external_ids.get("ArXiv") or external_ids.get("Arxiv")
+    if arxiv_id:
+        return arxiv_id.strip()
+    url = candidate.get("url") or ""
+    if "arxiv.org/" not in url:
         return None
+    suffix = url.split("arxiv.org/", maxsplit=1)[1]
+    if not suffix.startswith(("abs/", "pdf/")):
+        return None
+    reference = suffix.split("/", maxsplit=1)[1].split("?", maxsplit=1)[0]
+    return reference.removesuffix(".pdf")
 
-    @staticmethod
-    def _build_queries(
-        interpretation: SearchInterpretation,
-        preferences: SteeringPreferences,
-    ) -> list[str]:
-        queries: list[str] = []
-        seen: set[str] = set()
 
-        def add_query(value: str) -> None:
-            normalized = " ".join(value.split()).strip()
-            if not normalized:
-                return
-            key = normalized.lower()
-            if key in seen:
-                return
-            seen.add(key)
-            queries.append(normalized)
+def _to_paper(
+    arxiv_id: str, raw: dict[str, Any], enriched: ArxivMetadata | None
+) -> PaperMetadata:
+    authors = [Author(name=a.get("name", "Unknown")) for a in raw.get("authors") or []]
+    paper = PaperMetadata(
+        paper_id=raw.get("paperId") or arxiv_id,
+        arxiv_id=arxiv_id,
+        title=raw.get("title") or "",
+        abstract=raw.get("abstract"),
+        authors=authors,
+        year=raw.get("year"),
+        citation_count=raw.get("citationCount"),
+    )
+    if enriched is not None:
+        paper.title = enriched.title or paper.title
+        paper.abstract = enriched.abstract or paper.abstract
+        paper.year = enriched.year or paper.year
+        if enriched.authors:
+            paper.authors = [Author(name=name) for name in enriched.authors]
+    return paper
 
-        for angle in interpretation.search_angles:
-            add_query(angle)
 
-        base_topic = interpretation.normalized_topic or ""
-        for phrase in preferences.emphasize[:2]:
-            add_query(f"{base_topic} {phrase}")
-        for phrase in preferences.include[:2]:
-            add_query(f"{base_topic} {phrase}")
-        return queries
+def _build_queries(
+    interpretation: SearchInterpretation, preferences: SteeringPreferences
+) -> list[str]:
+    base = interpretation.normalized_topic or ""
+    steered = [
+        f"{base} {phrase}"
+        for phrase in (*preferences.emphasize[:2], *preferences.include[:2])
+    ]
+    return dedupe_strings([*interpretation.search_angles, *steered])
 
-    @staticmethod
-    def _truncate(text: str | None, limit: int = 900) -> str | None:
-        if text is None:
-            return None
-        normalized = " ".join(text.split())
-        if len(normalized) <= limit:
-            return normalized
-        return normalized[:limit].rstrip() + "..."
 
-    @staticmethod
-    def _normalize_strings(values: list[str]) -> list[str]:
-        seen: set[str] = set()
-        normalized_values: list[str] = []
-        for value in values:
-            cleaned = " ".join(value.split()).strip()
-            if not cleaned:
-                continue
-            key = cleaned.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            normalized_values.append(cleaned)
-        return normalized_values
+def _truncate(text: str | None, limit: int) -> str | None:
+    if text is None:
+        return None
+    normalized = collapse_whitespace(text)
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[:limit].rstrip() + "..."

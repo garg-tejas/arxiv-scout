@@ -1,0 +1,249 @@
+"""Fakes for every external service, plus a helper that wires the real app on them."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+
+from app.config import Settings
+from app.container import Container, assemble
+from app.main import create_app
+from integrations.arxiv import ArxivMetadata
+from models.analysis import PaperAnalysis
+from models.discovery import (
+    CuratedCandidateAssessment,
+    CurationBatchResult,
+    SteeringPreferences,
+)
+from models.enums import ReviewVerdict
+from models.session import SearchInterpretation
+from models.survey import (
+    SectionReviewResult,
+    SurveyAssemblyDraft,
+    SurveyBrief,
+    SurveySectionDraft,
+    ThemeCluster,
+    ThemeClusterBatch,
+)
+from persistence.database import DatabaseManager
+from persistence.session_store import SessionStore
+
+PAPER_IDS = [f"p{i}" for i in range(6)]
+SHORTLIST_IDS = PAPER_IDS[:4]
+
+
+class FakeScholar:
+    def __init__(self) -> None:
+        self.fail_context_for: set[str] = set()
+
+    async def search(self, query: str, *, limit: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "paperId": pid,
+                "externalIds": {"ArXiv": f"2401.0000{i}"},
+                "title": f"Scholar title {pid}",
+                "abstract": f"Abstract {pid}",
+                "year": 2020 + i,
+                "citationCount": 10 * (i + 1),
+                "authors": [{"name": f"Author {i}"}],
+            }
+            for i, pid in enumerate(PAPER_IDS)
+        ]
+
+    async def get_paper_context(self, paper_id: str) -> dict[str, Any]:
+        if paper_id in self.fail_context_for:
+            raise httpx.ConnectError("scholar down")
+        references = [{"paperId": "p0", "title": "t", "year": 2020, "citationCount": 1}]
+        return {"references": references if paper_id == "p1" else [], "citations": []}
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeArxiv:
+    def __init__(self) -> None:
+        self.fail = False
+        self.calls: list[list[str]] = []
+
+    async def resolve_metadata(self, arxiv_ids: list[str]) -> dict[str, ArxivMetadata]:
+        self.calls.append(list(arxiv_ids))
+        if self.fail:
+            raise httpx.ConnectError("arxiv down")
+        return {
+            aid: ArxivMetadata(
+                arxiv_id=aid,
+                title=f"arXiv title {aid}",
+                abstract=f"arXiv abstract {aid}",
+                year=2021,
+                authors=["Ada", "Grace"],
+            )
+            for aid in arxiv_ids
+        }
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeFirecrawl:
+    async def fetch_paper(self, url: str) -> dict[str, Any]:
+        return {}
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeLLM:
+    """Answers each schema with a fixture; failures and gates are set per test."""
+
+    def __init__(self) -> None:
+        self.themes = ["alpha", "beta"]
+        self.verdict = ReviewVerdict.ACCEPT
+        self.calls: list[str] = []
+        self.drafts = 0
+        self.fail_schemas: set[type] = set()
+        self.fail_prompt_containing: str | None = None
+        self.gate: asyncio.Event | None = None
+        self.gated_schema: type | None = None
+
+    async def generate_structured(
+        self, *, schema_type: Any, user_prompt: str = "", **_: Any
+    ) -> Any:
+        self.calls.append(schema_type.__name__)
+        if self.gate is not None and schema_type is self.gated_schema:
+            await self.gate.wait()
+        if schema_type in self.fail_schemas or (
+            schema_type is PaperAnalysis
+            and self.fail_prompt_containing
+            and self.fail_prompt_containing in user_prompt
+        ):
+            raise RuntimeError("provider said: secret-detail")
+        return self._answer(schema_type)
+
+    def _answer(self, schema_type: Any) -> Any:
+        if schema_type is SearchInterpretation:
+            return SearchInterpretation(
+                normalized_topic="graph learning",
+                search_angles=["gnn survey", "message passing", "graph transformers"],
+            )
+        if schema_type is SteeringPreferences:
+            return SteeringPreferences(emphasize=["efficiency"])
+        if schema_type is CurationBatchResult:
+            return CurationBatchResult(
+                shortlisted_papers=[
+                    CuratedCandidateAssessment(
+                        paper_id=pid,
+                        score=0.9 - 0.1 * i,
+                        rationale=f"relevant {pid}",
+                        model_type="GNN",
+                        dataset="cora",
+                    )
+                    for i, pid in enumerate(SHORTLIST_IDS)
+                ]
+            )
+        if schema_type is PaperAnalysis:
+            return PaperAnalysis(
+                paper_id="ignored",
+                core_claim="A fixture claim.",
+                methodology=["message passing over graphs"],
+                datasets=["cora"],
+                metrics=["accuracy"],
+            )
+        if schema_type is SurveyBrief:
+            return SurveyBrief(angle="Fixture angle", audience="reviewers")
+        if schema_type is ThemeClusterBatch:
+            return ThemeClusterBatch(
+                clusters=[
+                    ThemeCluster(
+                        cluster_id=name,
+                        title=name,
+                        description=name,
+                        paper_ids=[SHORTLIST_IDS[i]],
+                    )
+                    for i, name in enumerate(self.themes)
+                ]
+            )
+        if schema_type is SurveySectionDraft:
+            self.drafts += 1
+            return SurveySectionDraft(
+                title="Section", content_markdown=f"draft {self.drafts}"
+            )
+        if schema_type is SectionReviewResult:
+            return SectionReviewResult(verdict=self.verdict, feedback="tighten")
+        if schema_type is SurveyAssemblyDraft:
+            return SurveyAssemblyDraft(introduction="intro", conclusion="outro")
+        raise AssertionError(f"Unexpected schema {schema_type}")
+
+
+class Harness:
+    """The real app running on fakes, driven over HTTP."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.llm = FakeLLM()
+        self.scholar = FakeScholar()
+        self.arxiv = FakeArxiv()
+        self.container: Container
+        self.app: FastAPI
+        self.client: httpx.AsyncClient
+
+    async def build_container(self) -> Container:
+        settings = Settings(
+            _env_file=None,
+            database_path=self.tmp / "app.db",
+            analysis_paper_cap=3,
+            discovery_shortlist_size=4,
+            log_level="WARNING",
+        )
+        database = DatabaseManager(settings.database_path)
+        await database.connect()
+        await database.initialize()
+        return assemble(
+            settings=settings,
+            database=database,
+            store=SessionStore(database),
+            semantic_scholar=self.scholar,  # type: ignore[arg-type]
+            arxiv=self.arxiv,  # type: ignore[arg-type]
+            firecrawl=FakeFirecrawl(),  # type: ignore[arg-type]
+            llm=self.llm,  # type: ignore[arg-type]
+        )
+
+    async def start(self) -> None:
+        self.container = await self.build_container()
+        self.app = create_app(self.container)
+        self._lifespan = self.app.router.lifespan_context(self.app)
+        await self._lifespan.__aenter__()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://test"
+        )
+
+    async def stop(self) -> None:
+        await self.client.aclose()
+        await self._lifespan.__aexit__(None, None, None)
+
+    async def post(self, path: str, json: Any = None) -> httpx.Response:
+        return await self.client.post(path, json=json)
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        return (await self.client.get(f"/sessions/{session_id}")).json()
+
+    async def new_session(self) -> str:
+        return (await self.post("/sessions")).json()["session_id"]
+
+    async def to_shortlist(self) -> str:
+        sid = await self.new_session()
+        await self.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
+        await self.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
+        return sid
+
+    async def to_analysed(self) -> str:
+        sid = await self.to_shortlist()
+        await self.client.put(
+            f"/sessions/{sid}/discovery/approved-papers",
+            json={"paper_ids": SHORTLIST_IDS[:3]},
+        )
+        await self.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        return sid

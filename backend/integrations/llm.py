@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import asdict, dataclass
@@ -148,6 +149,9 @@ class SecondaryHFChatClient(BaseChatClient):
     provider = LLMProvider.SECONDARY
 
 
+SECONDARY_ROLES = frozenset({LLMRole.SECTION_WRITER})
+
+
 class LLMRouter:
     def __init__(
         self,
@@ -155,42 +159,24 @@ class LLMRouter:
         primary_client: PrimaryHFChatClient,
         secondary_client: SecondaryHFChatClient,
         max_retries: int,
+        max_concurrency: int = 4,
     ) -> None:
         self.primary_client = primary_client
         self.secondary_client = secondary_client
         self.max_retries = max_retries
+        self._slots = asyncio.Semaphore(max_concurrency)
         self.role_routes: dict[LLMRole, ModelRoute] = {
-            LLMRole.SEARCH: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.CURATION: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.STEERING: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.PAPER_ANALYZER: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.SURVEY_ORCHESTRATOR: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.THEMATIC_CLUSTERING: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.SECTION_REVIEWER: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.SURVEY_ASSEMBLER: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
-            LLMRole.SECTION_WRITER: ModelRoute(
-                LLMProvider.SECONDARY, secondary_client.default_model
-            ),
-            LLMRole.SMOKE_TEST: ModelRoute(
-                LLMProvider.PRIMARY, primary_client.default_model
-            ),
+            role: (
+                ModelRoute(LLMProvider.SECONDARY, secondary_client.default_model)
+                if role in SECONDARY_ROLES
+                else ModelRoute(LLMProvider.PRIMARY, primary_client.default_model)
+            )
+            for role in LLMRole
         }
+
+    async def _complete(self, client: BaseChatClient, **request: Any) -> LLMCompletion:
+        async with self._slots:
+            return await client.complete(**request)
 
     def get_route(
         self, role: LLMRole, *, provider_override: LLMProvider | None = None
@@ -214,7 +200,8 @@ class LLMRouter:
     ) -> LLMCompletion:
         route = self.get_route(role, provider_override=provider_override)
         client = self._get_client(route.provider)
-        return await client.complete(
+        return await self._complete(
+            client,
             messages=_build_messages(
                 system_prompt=system_prompt, user_prompt=user_prompt
             ),
@@ -262,7 +249,8 @@ class LLMRouter:
         validation_error: ValidationError | None = None
 
         for attempt in range(self.max_retries + 1):
-            completion = await client.complete(
+            completion = await self._complete(
+                client,
                 messages=_build_messages(
                     system_prompt=system_prompt, user_prompt=attempt_prompt
                 ),

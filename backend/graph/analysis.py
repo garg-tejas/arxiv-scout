@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import asyncio
+import logging
+import operator
+from dataclasses import dataclass
+from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
 
-from graph.state import AppGraphState
-from models.analysis import PaperAnalysis
+from models.analysis import MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
 from models.enums import ArtifactType, PhaseType, StreamEventType
 from models.events import StreamEvent
@@ -15,35 +18,96 @@ from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
 from services.stream_service import StreamService
 
+logger = logging.getLogger(__name__)
 
-async def _analyze_selected_papers(
-    state: AppGraphState,
-    *,
-    analysis_service: AnalysisService,
-    stream_service: StreamService,
-) -> AppGraphState:
-    session_id = state.get("session_id") or ""
-    selected_papers = [
-        CuratedPaper.model_validate(p) for p in state.get("selected_papers") or []
-    ]
-    degraded_ids: list[str] = []
-    analyses: list[PaperAnalysis] = []
 
-    semaphore = asyncio.Semaphore(4)
+class AnalysisState(TypedDict, total=False):
+    session_id: str
+    papers: list[CuratedPaper]
+    analyses: Annotated[list[PaperAnalysis], operator.add]
+    failed_paper_ids: Annotated[list[str], operator.add]
+    citation_graph: CitationGraph
+    comparison_table: list[MethodComparisonRow]
 
-    async def _analyze_one(paper: CuratedPaper) -> PaperAnalysis:
-        async with semaphore:
-            return await analysis_service.analyze_paper(paper)
 
-    results = await asyncio.gather(*[_analyze_one(p) for p in selected_papers])
+class PaperTask(TypedDict):
+    session_id: str
+    paper: CuratedPaper
 
-    for paper, analysis in zip(selected_papers, results, strict=True):
-        analyses.append(analysis)
-        if analysis.analysis_quality.value != "full_text":
-            degraded_ids.append(analysis.paper_id)
-        await stream_service.publish(
+
+@dataclass(frozen=True, slots=True)
+class AnalysisResult:
+    analyses: list[PaperAnalysis]
+    failed_paper_ids: list[str]
+    citation_graph: CitationGraph
+    comparison_table: list[MethodComparisonRow]
+
+
+class AnalysisPipeline:
+    """Analyzes papers in parallel, then derives the citation graph and table.
+
+    A paper whose analysis fails is reported in `failed_paper_ids` and does not
+    stop the others.
+    """
+
+    def __init__(
+        self,
+        *,
+        analysis_service: AnalysisService,
+        citation_graph_service: CitationGraphService,
+        artifact_service: ArtifactService,
+        stream_service: StreamService,
+    ) -> None:
+        self._analysis = analysis_service
+        self._citations = citation_graph_service
+        self._artifacts = artifact_service
+        self._streams = stream_service
+        self.graph = self._build()
+
+    async def run(self, session_id: str, papers: list[CuratedPaper]) -> AnalysisResult:
+        state = await self.graph.ainvoke({"session_id": session_id, "papers": papers})
+        position = {paper.paper_id: index for index, paper in enumerate(papers)}
+        return AnalysisResult(
+            analyses=sorted(
+                state.get("analyses", []), key=lambda a: position[a.paper_id]
+            ),
+            failed_paper_ids=sorted(
+                state.get("failed_paper_ids", []), key=position.__getitem__
+            ),
+            citation_graph=state["citation_graph"],
+            comparison_table=state["comparison_table"],
+        )
+
+    def _build(self):
+        workflow = StateGraph(AnalysisState)
+        workflow.add_node("analyze_paper", self._analyze_paper)
+        workflow.add_node("build_citation_graph", self._build_citation_graph)
+        workflow.add_node("build_comparison_table", self._build_comparison_table)
+
+        workflow.add_conditional_edges(START, self._fan_out, ["analyze_paper"])
+        workflow.add_edge("analyze_paper", "build_citation_graph")
+        workflow.add_edge("analyze_paper", "build_comparison_table")
+        workflow.add_edge("build_citation_graph", END)
+        workflow.add_edge("build_comparison_table", END)
+        return workflow.compile()
+
+    @staticmethod
+    def _fan_out(state: AnalysisState) -> list[Send]:
+        return [
+            Send("analyze_paper", {"session_id": state["session_id"], "paper": paper})
+            for paper in state["papers"]
+        ]
+
+    async def _analyze_paper(self, task: PaperTask) -> AnalysisState:
+        paper = task["paper"]
+        try:
+            analysis = await self._analysis.analyze_paper(paper)
+        except Exception:  # isolate one paper's failure from the rest of the run
+            logger.exception("Analysis failed for paper %s", paper.paper_id)
+            return {"failed_paper_ids": [paper.paper_id]}
+        await self._streams.publish(
             StreamEvent(
-                session_id=session_id,
+                session_id=task["session_id"],
                 event_type=StreamEventType.ARTIFACT_READY,
                 phase=PhaseType.ANALYSIS,
                 artifact_type=ArtifactType.PAPER_ANALYSIS,
@@ -51,92 +115,18 @@ async def _analyze_selected_papers(
                 data=analysis.model_dump(mode="json"),
             )
         )
+        return {"analyses": [analysis]}
 
-    return {
-        **state,
-        "paper_analyses": analyses,
-        "degraded_paper_ids": degraded_ids,
-    }
-
-
-async def _build_citation_graph_node(
-    state: AppGraphState,
-    *,
-    citation_graph_service: CitationGraphService,
-) -> AppGraphState:
-    selected_papers = [
-        CuratedPaper.model_validate(p) for p in state.get("selected_papers") or []
-    ]
-    analyses = [
-        PaperAnalysis.model_validate(a) for a in state.get("paper_analyses") or []
-    ]
-    citation_graph: CitationGraph = await citation_graph_service.build_graph(
-        seed_papers=selected_papers,
-        analyses=analyses,
-    )
-    return {
-        **state,
-        "citation_graph": citation_graph,
-    }
-
-
-async def _build_method_comparison_table_node(
-    state: AppGraphState,
-    *,
-    artifact_service: ArtifactService,
-) -> AppGraphState:
-    selected_papers = [
-        CuratedPaper.model_validate(p) for p in state.get("selected_papers") or []
-    ]
-    analyses = [
-        PaperAnalysis.model_validate(a) for a in state.get("paper_analyses") or []
-    ]
-    method_comparison_table = artifact_service.build_method_comparison_table(
-        papers=selected_papers,
-        analyses=analyses,
-    )
-    return {
-        **state,
-        "method_comparison_table": method_comparison_table,
-    }
-
-
-def build_analysis_graph(
-    *,
-    analysis_service: AnalysisService,
-    citation_graph_service: CitationGraphService,
-    artifact_service: ArtifactService,
-    stream_service: StreamService,
-    checkpointer,
-):
-    workflow = StateGraph(AppGraphState)
-
-    async def analyze_node(state: AppGraphState) -> AppGraphState:
-        return await _analyze_selected_papers(
-            state,
-            analysis_service=analysis_service,
-            stream_service=stream_service,
+    async def _build_citation_graph(self, state: AnalysisState) -> AnalysisState:
+        analyzed = {a.paper_id for a in state.get("analyses", [])}
+        seeds = [p for p in state["papers"] if p.paper_id in analyzed]
+        graph = await self._citations.build_graph(
+            seed_papers=seeds, analyses=state.get("analyses", [])
         )
+        return {"citation_graph": graph}
 
-    async def citation_node(state: AppGraphState) -> AppGraphState:
-        return await _build_citation_graph_node(
-            state,
-            citation_graph_service=citation_graph_service,
+    async def _build_comparison_table(self, state: AnalysisState) -> AnalysisState:
+        table = self._artifacts.build_method_comparison_table(
+            papers=state["papers"], analyses=state.get("analyses", [])
         )
-
-    async def method_table_node(state: AppGraphState) -> AppGraphState:
-        return await _build_method_comparison_table_node(
-            state,
-            artifact_service=artifact_service,
-        )
-
-    workflow.add_node("analyze_selected_papers", analyze_node)
-    workflow.add_node("build_citation_graph", citation_node)
-    workflow.add_node("build_method_comparison_table", method_table_node)
-
-    workflow.add_edge(START, "analyze_selected_papers")
-    workflow.add_edge("analyze_selected_papers", "build_citation_graph")
-    workflow.add_edge("build_citation_graph", "build_method_comparison_table")
-    workflow.add_edge("build_method_comparison_table", END)
-
-    return workflow.compile(checkpointer=checkpointer)
+        return {"comparison_table": table}

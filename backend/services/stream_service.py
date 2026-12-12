@@ -21,25 +21,30 @@ class StreamService:
         return stored_event
 
     async def stream(
-        self,
-        session_id: str,
-        last_event_id: int | None = None,
+        self, session_id: str, last_event_id: int | None = None
     ) -> AsyncIterator[bytes]:
-        backlog = await self.session_store.get_events_after(session_id, last_event_id)
-        for event in backlog:
-            yield self._encode_event(event)
-
+        # Subscribe before reading the backlog so no event falls between the two;
+        # live events already covered by the backlog are skipped by id.
         queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
         self._subscribers[session_id].add(queue)
         try:
+            last_sent = last_event_id or 0
+            for event in await self.session_store.get_events_after(
+                session_id, last_event_id
+            ):
+                last_sent = max(last_sent, event.id or 0)
+                yield self._encode_event(event)
             while True:
                 try:
                     event = await asyncio.wait_for(
                         queue.get(), timeout=self.heartbeat_seconds
                     )
-                    yield self._encode_event(event)
                 except TimeoutError:
                     yield b": heartbeat\n\n"
+                    continue
+                if (event.id or 0) > last_sent:
+                    last_sent = event.id or 0
+                    yield self._encode_event(event)
         finally:
             self._subscribers[session_id].discard(queue)
             if not self._subscribers[session_id]:

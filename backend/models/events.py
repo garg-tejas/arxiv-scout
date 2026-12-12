@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from models.clock import utc_now
 from models.enums import ArtifactType, CheckpointType, PhaseType, StreamEventType
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class StreamEvent(BaseModel):

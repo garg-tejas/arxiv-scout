@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 
 from integrations.llm import LLMRouter
-from models.analysis import MethodComparisonRow, PaperAnalysis
+from models.analysis import AnalysisSummary, MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
+from models.discovery import SteeringPreferences
 from models.enums import CitationEdgeType, LLMRole
 from models.papers import CuratedPaper
-from models.session import SessionSnapshot
 from models.survey import (
     SectionReviewResult,
     SurveyAssemblyDraft,
@@ -31,19 +32,43 @@ from prompts.survey import (
     build_survey_orchestrator_user_prompt,
     build_thematic_clustering_user_prompt,
 )
+from services.text import collapse_whitespace, dedupe_strings
+
+COMPARISON_ROWS_IN_PROMPT = 8
+LINEAGE_LINES_PER_SECTION = 6
+DEFAULT_SURVEY_TITLE = "ArXiv Literature Scout Survey"
+FALLBACK_CLUSTER_ID = "general-method-directions"
+_LINEAGE_RELATIONS = frozenset(
+    {
+        CitationEdgeType.EXTENDS,
+        CitationEdgeType.CITES,
+        CitationEdgeType.SHARED_FOUNDATION,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SurveyInputs:
+    """Everything the survey is written from; produced by the analysis phase."""
+
+    topic: str | None
+    steering: SteeringPreferences
+    analysis_summary: AnalysisSummary
+    papers: list[CuratedPaper]
+    analyses: list[PaperAnalysis]
+    comparison_rows: list[MethodComparisonRow]
+    citation_graph: CitationGraph | None
 
 
 class SurveyService:
     def __init__(self, *, llm_router: LLMRouter) -> None:
         self.llm_router = llm_router
 
-    async def synthesize_brief(self, snapshot: SessionSnapshot) -> SurveyBrief:
+    async def synthesize_brief(self, inputs: SurveyInputs) -> SurveyBrief:
         payload = {
-            "topic": snapshot.topic,
-            "steering_preferences": snapshot.steering_preferences.model_dump(
-                mode="json"
-            ),
-            "analysis_summary": snapshot.analysis_summary.model_dump(mode="json"),
+            "topic": inputs.topic,
+            "steering_preferences": inputs.steering.model_dump(mode="json"),
+            "analysis_summary": inputs.analysis_summary.model_dump(mode="json"),
             "method_comparison_table": [
                 {
                     "paper_id": row.paper_id,
@@ -53,11 +78,13 @@ class SurveyService:
                     "metrics": row.metrics,
                     "primary_limitation": row.primary_limitation,
                 }
-                for row in snapshot.method_comparison_table
-            ][:8],
-            "citation_graph_summary": snapshot.citation_graph.narrative_summary
-            if snapshot.citation_graph
-            else None,
+                for row in inputs.comparison_rows[:COMPARISON_ROWS_IN_PROMPT]
+            ],
+            "citation_graph_summary": (
+                inputs.citation_graph.narrative_summary
+                if inputs.citation_graph
+                else None
+            ),
         }
         brief = await self.llm_router.generate_structured(
             role=LLMRole.SURVEY_ORCHESTRATOR,
@@ -67,38 +94,28 @@ class SurveyService:
             ),
             schema_type=SurveyBrief,
         )
-        return self._normalize_brief(
-            brief, fallback_topic=snapshot.topic or "approved arXiv paper set"
+        return _normalize_brief(
+            brief, fallback_topic=inputs.topic or "approved arXiv paper set"
         )
 
     async def cluster_themes(
-        self,
-        *,
-        brief: SurveyBrief,
-        papers: list[CuratedPaper],
-        analyses: list[PaperAnalysis],
-        comparison_rows: list[MethodComparisonRow],
-        citation_graph: CitationGraph | None,
+        self, inputs: SurveyInputs, brief: SurveyBrief
     ) -> list[ThemeCluster]:
         payload = {
             "brief": brief.model_dump(mode="json"),
             "papers": [
-                {
-                    "paper_id": paper.paper_id,
-                    "title": paper.title,
-                    "year": paper.year,
-                }
-                for paper in papers
+                {"paper_id": p.paper_id, "title": p.title, "year": p.year}
+                for p in inputs.papers
             ],
             "analyses": [
                 {
-                    "paper_id": analysis.paper_id,
-                    "core_claim": analysis.core_claim,
-                    "datasets": analysis.datasets,
-                    "metrics": analysis.metrics,
-                    "methodology": analysis.methodology[:3],
+                    "paper_id": a.paper_id,
+                    "core_claim": a.core_claim,
+                    "datasets": a.datasets,
+                    "metrics": a.metrics,
+                    "methodology": a.methodology[:3],
                 }
-                for analysis in analyses
+                for a in inputs.analyses
             ],
             "comparison_rows": [
                 {
@@ -107,9 +124,9 @@ class SurveyService:
                     "datasets": row.datasets,
                     "metrics": row.metrics,
                 }
-                for row in comparison_rows
+                for row in inputs.comparison_rows
             ],
-            "citation_edges": self._build_cluster_edge_payload(citation_graph),
+            "citation_edges": _edge_payload(inputs.citation_graph),
         }
         batch = await self.llm_router.generate_structured(
             role=LLMRole.THEMATIC_CLUSTERING,
@@ -119,29 +136,32 @@ class SurveyService:
             ),
             schema_type=ThemeClusterBatch,
         )
-        return self._normalize_clusters(batch.clusters, papers)
+        return _normalize_clusters(batch.clusters, inputs.papers)
 
     async def draft_section(
         self,
-        *,
-        cluster: ThemeCluster,
-        papers: list[CuratedPaper],
-        analyses: list[PaperAnalysis],
-        comparison_rows: list[MethodComparisonRow],
+        inputs: SurveyInputs,
         brief: SurveyBrief,
-        citation_graph: CitationGraph | None,
+        cluster: ThemeCluster,
+        *,
         revision_feedback: str | None = None,
         revision_count: int = 0,
     ) -> SurveySection:
-        ordered_ids = self._ordered_cluster_ids(cluster.paper_ids, papers)
+        papers = {p.paper_id: p for p in inputs.papers}
+        ordered_ids = sorted(
+            cluster.paper_ids,
+            key=lambda pid: (
+                (papers[pid].year or 0, papers[pid].title)
+                if pid in papers
+                else (0, pid)
+            ),
+        )
         payload = {
             "brief": brief.model_dump(mode="json"),
             "cluster": cluster.model_dump(mode="json"),
-            "papers": self._build_cluster_paper_payload(
-                ordered_ids, papers, analyses, comparison_rows
-            ),
-            "cluster_lineage": self._build_lineage_lines(
-                ordered_ids, citation_graph, {paper.paper_id: paper for paper in papers}
+            "papers": _cluster_paper_payload(ordered_ids, inputs),
+            "cluster_lineage": _lineage_lines(
+                ordered_ids, inputs.citation_graph, papers
             ),
             "revision_feedback": revision_feedback,
         }
@@ -150,27 +170,22 @@ class SurveyService:
             system_prompt=SECTION_WRITER_SYSTEM_PROMPT,
             user_prompt=build_section_writer_user_prompt(json.dumps(payload, indent=2)),
             schema_type=SurveySectionDraft,
-            provider_override=None,
         )
-        title = " ".join(draft.title.split()).strip() or cluster.title
-        content_markdown = draft.content_markdown.strip()
-        if not content_markdown.startswith("## "):
-            content_markdown = f"## {title}\n\n{content_markdown}"
+        title = collapse_whitespace(draft.title) or cluster.title
+        body = draft.content_markdown.strip()
+        if not body.startswith("## "):
+            body = f"## {title}\n\n{body}"
         return SurveySection(
             section_id=cluster.cluster_id,
             title=title,
-            content_markdown=content_markdown,
+            content_markdown=body,
             paper_ids=ordered_ids,
             revision_count=revision_count,
             accepted=False,
         )
 
     async def review_section(
-        self,
-        *,
-        section: SurveySection,
-        cluster: ThemeCluster,
-        brief: SurveyBrief,
+        self, section: SurveySection, cluster: ThemeCluster, brief: SurveyBrief
     ) -> SectionReviewResult:
         payload = {
             "brief": brief.model_dump(mode="json"),
@@ -195,19 +210,18 @@ class SurveyService:
 
     async def assemble_document(
         self,
-        *,
+        inputs: SurveyInputs,
         brief: SurveyBrief,
         sections: list[SurveySection],
-        comparison_rows: list[MethodComparisonRow],
-        papers: list[CuratedPaper],
-        citation_graph: CitationGraph | None,
     ) -> SurveyDocument:
         payload = {
             "brief": brief.model_dump(mode="json"),
             "section_titles": [section.title for section in sections],
-            "citation_graph_summary": citation_graph.narrative_summary
-            if citation_graph
-            else None,
+            "citation_graph_summary": (
+                inputs.citation_graph.narrative_summary
+                if inputs.citation_graph
+                else None
+            ),
             "comparison_rows": [
                 {
                     "title": row.title,
@@ -216,7 +230,7 @@ class SurveyService:
                     "metrics": row.metrics,
                     "primary_limitation": row.primary_limitation,
                 }
-                for row in comparison_rows[:8]
+                for row in inputs.comparison_rows[:COMPARISON_ROWS_IN_PROMPT]
             ],
         }
         draft = await self.llm_router.generate_structured(
@@ -227,244 +241,196 @@ class SurveyService:
             ),
             schema_type=SurveyAssemblyDraft,
         )
-
-        references = []
-        for paper in papers:
-            if paper.arxiv_id:
-                references.append(
-                    f"- {paper.title} ([arXiv:{paper.arxiv_id}](https://arxiv.org/abs/{paper.arxiv_id}))"
-                )
-            else:
-                references.append(f"- {paper.title}")
-
-        title = (
-            brief.angle.strip()
-            if brief.angle and brief.angle.strip()
-            else "ArXiv Literature Scout Survey"
-        )
-        comparison_markdown = self._render_method_comparison_markdown(comparison_rows)
-        markdown_parts = [
-            f"# {title}",
-            "",
-            "## Introduction",
-            (draft.introduction or "").strip(),
-            "",
-            *[section.content_markdown for section in sections],
-            "",
-            "## Method Comparison Table",
-            comparison_markdown,
-            "",
-            "## Conclusion",
-            (draft.conclusion or "").strip(),
-            "",
-            "## References",
-            *references,
-        ]
+        introduction = (draft.introduction or "").strip()
+        conclusion = (draft.conclusion or "").strip()
+        references = [_reference_line(paper) for paper in inputs.papers]
+        title = (brief.angle or "").strip() or DEFAULT_SURVEY_TITLE
         markdown = "\n".join(
-            part for part in markdown_parts if part is not None
+            [
+                f"# {title}",
+                "",
+                "## Introduction",
+                introduction,
+                "",
+                *[section.content_markdown for section in sections],
+                "",
+                "## Method Comparison Table",
+                _comparison_table(inputs.comparison_rows),
+                "",
+                "## Conclusion",
+                conclusion,
+                "",
+                "## References",
+                *references,
+            ]
         ).strip()
         return SurveyDocument(
             title=title,
-            introduction=(draft.introduction or "").strip() or None,
+            introduction=introduction or None,
             sections=sections,
-            conclusion=(draft.conclusion or "").strip() or None,
+            conclusion=conclusion or None,
             references=references,
             markdown=markdown,
         )
 
-    def render_markdown(self, document: SurveyDocument) -> str:
-        return document.markdown
 
-    @staticmethod
-    def _normalize_brief(brief: SurveyBrief, *, fallback_topic: str) -> SurveyBrief:
-        return SurveyBrief(
-            angle=" ".join((brief.angle or fallback_topic).split()).strip(),
-            audience=" ".join((brief.audience or "research readers").split()).strip(),
-            emphasis=SurveyService._normalize_strings(brief.emphasis, limit=4),
-            comparisons=SurveyService._normalize_strings(brief.comparisons, limit=4),
-        )
+def _normalize_brief(brief: SurveyBrief, *, fallback_topic: str) -> SurveyBrief:
+    return SurveyBrief(
+        angle=collapse_whitespace(brief.angle or fallback_topic),
+        audience=collapse_whitespace(brief.audience or "research readers"),
+        emphasis=dedupe_strings(brief.emphasis, limit=4),
+        comparisons=dedupe_strings(brief.comparisons, limit=4),
+    )
 
-    def _normalize_clusters(
-        self,
-        clusters: list[ThemeCluster],
-        papers: list[CuratedPaper],
-    ) -> list[ThemeCluster]:
-        valid_ids = {paper.paper_id for paper in papers}
-        assigned: set[str] = set()
-        normalized: list[ThemeCluster] = []
 
-        for index, cluster in enumerate(clusters, start=1):
-            paper_ids = [
-                paper_id
-                for paper_id in cluster.paper_ids
-                if paper_id in valid_ids and paper_id not in assigned
-            ]
-            if not paper_ids:
-                continue
-            assigned.update(paper_ids)
-            cluster_id = self._slugify(
-                cluster.cluster_id or cluster.title or f"theme-{index}"
-            )
-            normalized.append(
-                ThemeCluster(
-                    cluster_id=cluster_id,
-                    title=" ".join(cluster.title.split()).strip() or f"Theme {index}",
-                    description=" ".join(cluster.description.split()).strip(),
-                    paper_ids=paper_ids,
-                )
-            )
+def _normalize_clusters(
+    clusters: list[ThemeCluster], papers: list[CuratedPaper]
+) -> list[ThemeCluster]:
+    """Keep each valid paper in its first cluster, give clusters unique ids, and
+    collect unassigned papers into a fallback cluster."""
+    valid_ids = {paper.paper_id for paper in papers}
+    assigned: set[str] = set()
+    taken_ids: set[str] = set()
+    normalized: list[ThemeCluster] = []
 
-        remaining = [
-            paper.paper_id for paper in papers if paper.paper_id not in assigned
+    def unique_id(base: str) -> str:
+        candidate, suffix = base, 2
+        while candidate in taken_ids:
+            candidate, suffix = f"{base}-{suffix}", suffix + 1
+        taken_ids.add(candidate)
+        return candidate
+
+    for index, cluster in enumerate(clusters, start=1):
+        paper_ids = [
+            pid for pid in cluster.paper_ids if pid in valid_ids and pid not in assigned
         ]
-        if remaining:
-            normalized.append(
-                ThemeCluster(
-                    cluster_id=self._slugify("general-method-directions"),
-                    title="General Method Directions",
-                    description="This cluster groups papers that were not cleanly assigned to a more specific theme.",
-                    paper_ids=remaining,
-                )
-            )
-
-        return normalized or [
+        if not paper_ids:
+            continue
+        assigned.update(paper_ids)
+        normalized.append(
             ThemeCluster(
-                cluster_id=self._slugify("general-method-directions"),
-                title="General Method Directions",
-                description="This cluster groups the approved papers into one general theme.",
-                paper_ids=[paper.paper_id for paper in papers],
+                cluster_id=unique_id(
+                    _slugify(cluster.cluster_id or cluster.title or f"theme-{index}")
+                ),
+                title=collapse_whitespace(cluster.title) or f"Theme {index}",
+                description=collapse_whitespace(cluster.description),
+                paper_ids=paper_ids,
             )
-        ]
-
-    @staticmethod
-    def _ordered_cluster_ids(
-        cluster_ids: list[str], papers: list[CuratedPaper]
-    ) -> list[str]:
-        paper_map = {paper.paper_id: paper for paper in papers}
-
-        def sort_key(paper_id: str) -> tuple[int, str]:
-            paper = paper_map.get(paper_id)
-            if paper is None:
-                return (0, paper_id)
-            return (paper.year or 0, paper.title)
-
-        return sorted(cluster_ids, key=sort_key)
-
-    @staticmethod
-    def _build_cluster_paper_payload(
-        ordered_ids: list[str],
-        papers: list[CuratedPaper],
-        analyses: list[PaperAnalysis],
-        comparison_rows: list[MethodComparisonRow],
-    ) -> list[dict[str, object]]:
-        paper_map = {paper.paper_id: paper for paper in papers}
-        analysis_map = {analysis.paper_id: analysis for analysis in analyses}
-        row_map = {row.paper_id: row for row in comparison_rows}
-        payload: list[dict[str, object]] = []
-        for paper_id in ordered_ids:
-            paper = paper_map.get(paper_id)
-            analysis = analysis_map.get(paper_id)
-            row = row_map.get(paper_id)
-            if paper is None or analysis is None:
-                continue
-            payload.append(
-                {
-                    "paper_id": paper_id,
-                    "title": paper.title,
-                    "year": paper.year,
-                    "model_type": row.model_type if row else None,
-                    "core_claim": analysis.core_claim,
-                    "methodology": analysis.methodology,
-                    "datasets": analysis.datasets,
-                    "metrics": analysis.metrics,
-                    "benchmarks": analysis.benchmarks,
-                    "limitations": analysis.limitations,
-                }
-            )
-        return payload
-
-    @staticmethod
-    def _build_cluster_edge_payload(
-        citation_graph: CitationGraph | None,
-    ) -> list[dict[str, str]]:
-        if citation_graph is None:
-            return []
-        return [
-            {
-                "source": edge.source,
-                "target": edge.target,
-                "relation": edge.relation.value,
-                "evidence_level": edge.evidence_level.value,
-            }
-            for edge in citation_graph.edges
-        ]
-
-    def _build_lineage_lines(
-        self,
-        paper_ids: list[str],
-        citation_graph: CitationGraph | None,
-        paper_map: dict[str, CuratedPaper],
-    ) -> list[str]:
-        if citation_graph is None:
-            return ["No citation graph was available for this theme."]
-        cluster_set = set(paper_ids)
-        lines: list[str] = []
-        for edge in citation_graph.edges:
-            if edge.source not in cluster_set or edge.target not in cluster_set:
-                continue
-            if edge.relation not in {
-                CitationEdgeType.EXTENDS,
-                CitationEdgeType.CITES,
-                CitationEdgeType.SHARED_FOUNDATION,
-            }:
-                continue
-            source_paper = paper_map.get(edge.source)
-            target_paper = paper_map.get(edge.target)
-            source_title = source_paper.title if source_paper else edge.source
-            target_title = target_paper.title if target_paper else edge.target
-            lines.append(
-                f"{source_title} {edge.relation.value.replace('_', ' ')} {target_title} ({edge.evidence_level.value} evidence)."
-            )
-        if not lines:
-            return [
-                "No strong within-cluster lineage was identified; the papers are grouped primarily by thematic similarity."
-            ]
-        return lines[:6]
-
-    def _render_method_comparison_markdown(
-        self, rows: list[MethodComparisonRow]
-    ) -> str:
-        header = "| Paper | Quality | Model | Datasets | Metrics | Limitation |\n| --- | --- | --- | --- | --- | --- |"
-        body = [
-            f"| {row.title} | {row.analysis_quality.value} | {row.model_type or 'Unknown'} | "
-            f"{', '.join(row.datasets) or 'None'} | {', '.join(row.metrics) or 'None'} | "
-            f"{row.primary_limitation or 'None'} |"
-            for row in rows
-        ]
-        return (
-            "\n".join([header, *body])
-            if body
-            else f"{header}\n| No analyzed papers | - | - | - | - | - |"
         )
 
-    @staticmethod
-    def _normalize_strings(values: list[str], *, limit: int | None = None) -> list[str]:
-        seen: set[str] = set()
-        normalized_values: list[str] = []
-        for value in values:
-            cleaned = " ".join(value.split()).strip()
-            if not cleaned:
-                continue
-            key = cleaned.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            normalized_values.append(cleaned)
-            if limit is not None and len(normalized_values) >= limit:
-                break
-        return normalized_values
+    unassigned = [p.paper_id for p in papers if p.paper_id not in assigned]
+    if unassigned:
+        normalized.append(
+            ThemeCluster(
+                cluster_id=unique_id(FALLBACK_CLUSTER_ID),
+                title="General Method Directions",
+                description=(
+                    "This cluster groups papers that were not cleanly assigned to a "
+                    "more specific theme."
+                    if normalized
+                    else "This cluster groups the approved papers into one general "
+                    "theme."
+                ),
+                paper_ids=unassigned,
+            )
+        )
+    return normalized
 
-    @staticmethod
-    def _slugify(value: str) -> str:
-        slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-        return slug or "cluster"
+
+def _cluster_paper_payload(
+    ordered_ids: list[str], inputs: SurveyInputs
+) -> list[dict[str, object]]:
+    papers = {p.paper_id: p for p in inputs.papers}
+    analyses = {a.paper_id: a for a in inputs.analyses}
+    rows = {r.paper_id: r for r in inputs.comparison_rows}
+    payload: list[dict[str, object]] = []
+    for paper_id in ordered_ids:
+        paper, analysis = papers.get(paper_id), analyses.get(paper_id)
+        if paper is None or analysis is None:
+            continue
+        row = rows.get(paper_id)
+        payload.append(
+            {
+                "paper_id": paper_id,
+                "title": paper.title,
+                "year": paper.year,
+                "model_type": row.model_type if row else None,
+                "core_claim": analysis.core_claim,
+                "methodology": analysis.methodology,
+                "datasets": analysis.datasets,
+                "metrics": analysis.metrics,
+                "benchmarks": analysis.benchmarks,
+                "limitations": analysis.limitations,
+            }
+        )
+    return payload
+
+
+def _edge_payload(graph: CitationGraph | None) -> list[dict[str, str]]:
+    if graph is None:
+        return []
+    return [
+        {
+            "source": edge.source,
+            "target": edge.target,
+            "relation": edge.relation.value,
+            "evidence_level": edge.evidence_level.value,
+        }
+        for edge in graph.edges
+    ]
+
+
+def _lineage_lines(
+    paper_ids: list[str],
+    graph: CitationGraph | None,
+    papers: dict[str, CuratedPaper],
+) -> list[str]:
+    if graph is None:
+        return ["No citation graph was available for this theme."]
+    members = set(paper_ids)
+
+    def title(paper_id: str) -> str:
+        paper = papers.get(paper_id)
+        return paper.title if paper else paper_id
+
+    lines = [
+        f"{title(edge.source)} {edge.relation.value.replace('_', ' ')} "
+        f"{title(edge.target)} ({edge.evidence_level.value} evidence)."
+        for edge in graph.edges
+        if edge.source in members
+        and edge.target in members
+        and edge.relation in _LINEAGE_RELATIONS
+    ]
+    return lines[:LINEAGE_LINES_PER_SECTION] or [
+        "No strong within-cluster lineage was identified; the papers are grouped "
+        "primarily by thematic similarity."
+    ]
+
+
+def _reference_line(paper: CuratedPaper) -> str:
+    if paper.arxiv_id:
+        return (
+            f"- {paper.title} ([arXiv:{paper.arxiv_id}]"
+            f"(https://arxiv.org/abs/{paper.arxiv_id}))"
+        )
+    return f"- {paper.title}"
+
+
+def _comparison_table(rows: list[MethodComparisonRow]) -> str:
+    header = (
+        "| Paper | Quality | Model | Datasets | Metrics | Limitation |\n"
+        "| --- | --- | --- | --- | --- | --- |"
+    )
+    if not rows:
+        return f"{header}\n| No analyzed papers | - | - | - | - | - |"
+    body = [
+        f"| {row.title} | {row.analysis_quality.value} | "
+        f"{row.model_type or 'Unknown'} | {', '.join(row.datasets) or 'None'} | "
+        f"{', '.join(row.metrics) or 'None'} | {row.primary_limitation or 'None'} |"
+        for row in rows
+    ]
+    return "\n".join([header, *body])
+
+
+def _slugify(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-") or "cluster"

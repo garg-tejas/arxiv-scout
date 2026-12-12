@@ -15,6 +15,7 @@ from prompts.analysis import (
     build_paper_analyzer_user_prompt,
 )
 from services.analysis_source import prepare_analysis_source
+from services.text import collapse_whitespace, dedupe_strings
 
 logger = logging.getLogger(__name__)
 
@@ -71,16 +72,16 @@ class AnalysisService:
         analysis.analysis_quality = quality
         # Coverage comes from the actual prompt input, never generated metadata.
         analysis.source_coverage = SourceCoverage(**source_coverage)
-        analysis.methodology = self._normalize_strings(analysis.methodology, limit=4)
-        analysis.datasets = self._normalize_strings(analysis.datasets)
-        analysis.metrics = self._normalize_strings(analysis.metrics)
-        analysis.benchmarks = self._normalize_strings(analysis.benchmarks)
-        analysis.limitations = self._normalize_strings(analysis.limitations, limit=4)
-        analysis.explicit_citations = self._normalize_strings(
+        analysis.methodology = dedupe_strings(analysis.methodology, limit=4)
+        analysis.datasets = dedupe_strings(analysis.datasets)
+        analysis.metrics = dedupe_strings(analysis.metrics)
+        analysis.benchmarks = dedupe_strings(analysis.benchmarks)
+        analysis.limitations = dedupe_strings(analysis.limitations, limit=4)
+        analysis.explicit_citations = dedupe_strings(
             analysis.explicit_citations, limit=20
         )
         if analysis.core_claim:
-            analysis.core_claim = " ".join(analysis.core_claim.split()).strip()
+            analysis.core_claim = collapse_whitespace(analysis.core_claim)
         return analysis
 
     async def _fetch_full_text(self, arxiv_id: str) -> str | None:
@@ -125,24 +126,3 @@ class AnalysisService:
             "citation_count": paper.citation_count,
             "authors": [author.name for author in paper.authors],
         }
-
-    @staticmethod
-    def _truncate(text: str, limit: int = 18000) -> str:
-        return prepare_analysis_source(text, "fetched_text", limit)[0]
-
-    @staticmethod
-    def _normalize_strings(values: list[str], *, limit: int | None = None) -> list[str]:
-        seen: set[str] = set()
-        normalized_values: list[str] = []
-        for value in values:
-            cleaned = " ".join(value.split()).strip()
-            if not cleaned:
-                continue
-            key = cleaned.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            normalized_values.append(cleaned)
-            if limit is not None and len(normalized_values) >= limit:
-                break
-        return normalized_values

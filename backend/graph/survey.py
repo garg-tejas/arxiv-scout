@@ -1,111 +1,171 @@
 from __future__ import annotations
 
-from typing import TypeVar
+from dataclasses import dataclass
+from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel
+from langgraph.types import Send
 
-from graph.state import AppGraphState
-from models.analysis import MethodComparisonRow, PaperAnalysis
-from models.citation import CitationGraph
 from models.enums import ArtifactType, PhaseType, ReviewVerdict, StreamEventType
 from models.events import StreamEvent
-from models.papers import CuratedPaper
-from models.session import SessionSnapshot
-from models.survey import SurveyBrief, SurveySection, SurveySummary, ThemeCluster
+from models.survey import SurveyBrief, SurveyDocument, SurveySection, ThemeCluster
 from services.stream_service import StreamService
-from services.survey_service import SurveyService
+from services.survey_service import SurveyInputs, SurveyService
 
 MAX_REDRAFTS = 2
 
-ModelT = TypeVar("ModelT", bound=BaseModel)
+
+def merge_sections(
+    current: dict[str, SurveySection], new: dict[str, SurveySection]
+) -> dict[str, SurveySection]:
+    return {**current, **new}
 
 
-def _load(state: AppGraphState, key: str, model: type[ModelT]) -> list[ModelT]:
-    """Read a state list as models; callers and checkpoints may supply plain dicts."""
-    return [model.model_validate(item) for item in state.get(key) or []]
+class SurveyState(TypedDict, total=False):
+    session_id: str
+    inputs: SurveyInputs
+    brief: SurveyBrief | None
+    clusters: list[ThemeCluster]
+    # Section id -> reader feedback; non-empty means "revise these sections only".
+    feedback: dict[str, str]
+    sections: Annotated[dict[str, SurveySection], merge_sections]
+    document: SurveyDocument
 
 
-def _citation_graph(state: AppGraphState) -> CitationGraph | None:
-    graph = state.get("citation_graph")
-    return CitationGraph.model_validate(graph) if graph else None
+class SectionTask(TypedDict):
+    session_id: str
+    inputs: SurveyInputs
+    brief: SurveyBrief
+    cluster: ThemeCluster
+    feedback: str | None
 
 
-async def _prepare_survey_brief_node(
-    state: AppGraphState,
-    *,
-    survey_service: SurveyService,
-) -> AppGraphState:
-    brief = state.get("survey_brief") or await survey_service.synthesize_brief(
-        SessionSnapshot.model_validate(state.get("snapshot") or {})
-    )
-    return {"survey_brief": brief}
+@dataclass(frozen=True, slots=True)
+class SurveyResult:
+    brief: SurveyBrief
+    clusters: list[ThemeCluster]
+    sections: list[SurveySection]
+    document: SurveyDocument
 
 
-async def _cluster_themes_node(
-    state: AppGraphState,
-    *,
-    survey_service: SurveyService,
-) -> AppGraphState:
-    clusters = await survey_service.cluster_themes(
-        brief=SurveyBrief.model_validate(state.get("survey_brief")),
-        papers=_load(state, "selected_papers", CuratedPaper),
-        analyses=_load(state, "paper_analyses", PaperAnalysis),
-        comparison_rows=_load(state, "method_comparison_table", MethodComparisonRow),
-        citation_graph=_citation_graph(state),
-    )
-    return {
-        "theme_clusters": clusters,
-        "section_queue": [cluster.cluster_id for cluster in clusters],
-    }
+class SurveyPipeline:
+    """Writes the survey: brief, themes, one drafted-and-reviewed section per theme
+    (in parallel), then the assembled document.
 
+    `revise` re-runs only the named sections against the existing themes.
+    """
 
-async def _draft_current_section_node(
-    state: AppGraphState,
-    *,
-    survey_service: SurveyService,
-) -> AppGraphState:
-    current_id = state["section_queue"][0]
-    clusters = {c.cluster_id: c for c in _load(state, "theme_clusters", ThemeCluster)}
-    section = await survey_service.draft_section(
-        cluster=clusters[current_id],
-        papers=_load(state, "selected_papers", CuratedPaper),
-        analyses=_load(state, "paper_analyses", PaperAnalysis),
-        comparison_rows=_load(state, "method_comparison_table", MethodComparisonRow),
-        brief=SurveyBrief.model_validate(state.get("survey_brief")),
-        citation_graph=_citation_graph(state),
-        revision_feedback=(state.get("revision_feedback_map") or {}).get(current_id),
-        revision_count=(state.get("revision_count_map") or {}).get(current_id, 0),
-    )
-    # Replacing by key keeps a redrafted section in its original position.
-    sections = {s.section_id: s for s in _load(state, "survey_sections", SurveySection)}
-    sections[section.section_id] = section
-    return {"survey_sections": list(sections.values())}
+    def __init__(
+        self, *, survey_service: SurveyService, stream_service: StreamService
+    ) -> None:
+        self._survey = survey_service
+        self._streams = stream_service
+        self.graph = self._build()
 
+    async def generate(
+        self,
+        session_id: str,
+        inputs: SurveyInputs,
+        brief: SurveyBrief | None,
+    ) -> SurveyResult:
+        state = await self.graph.ainvoke(
+            {"session_id": session_id, "inputs": inputs, "brief": brief}
+        )
+        return _result(state)
 
-async def _review_current_section_node(
-    state: AppGraphState,
-    *,
-    survey_service: SurveyService,
-    stream_service: StreamService,
-) -> AppGraphState:
-    session_id = state.get("session_id") or ""
-    queue = state["section_queue"]
-    current_id = queue[0]
-    clusters = {c.cluster_id: c for c in _load(state, "theme_clusters", ThemeCluster)}
-    sections = {s.section_id: s for s in _load(state, "survey_sections", SurveySection)}
-    section = sections[current_id]
+    async def revise(
+        self,
+        session_id: str,
+        inputs: SurveyInputs,
+        brief: SurveyBrief,
+        clusters: list[ThemeCluster],
+        sections: list[SurveySection],
+        feedback: dict[str, str],
+    ) -> SurveyResult:
+        state = await self.graph.ainvoke(
+            {
+                "session_id": session_id,
+                "inputs": inputs,
+                "brief": brief,
+                "clusters": clusters,
+                "sections": {section.section_id: section for section in sections},
+                "feedback": feedback,
+            }
+        )
+        return _result(state)
 
-    review = await survey_service.review_section(
-        section=section,
-        cluster=clusters[current_id],
-        brief=SurveyBrief.model_validate(state.get("survey_brief")),
-    )
-    if review.verdict == ReviewVerdict.ACCEPT or section.revision_count >= MAX_REDRAFTS:
+    def _build(self):
+        workflow = StateGraph(SurveyState)
+        workflow.add_node("prepare_brief", self._prepare_brief)
+        workflow.add_node("cluster_themes", self._cluster_themes)
+        workflow.add_node("write_section", self._write_section)
+        workflow.add_node("assemble", self._assemble)
+
+        workflow.add_conditional_edges(
+            START, self._entry, ["prepare_brief", "write_section"]
+        )
+        workflow.add_edge("prepare_brief", "cluster_themes")
+        workflow.add_conditional_edges(
+            "cluster_themes", self._dispatch_all, ["write_section"]
+        )
+        workflow.add_edge("write_section", "assemble")
+        workflow.add_edge("assemble", END)
+        return workflow.compile()
+
+    @staticmethod
+    def _entry(state: SurveyState) -> str | list[Send]:
+        if not state.get("feedback"):
+            return "prepare_brief"
+        clusters = {c.cluster_id: c for c in state["clusters"]}
+        return [
+            _section_task(state, clusters[section_id], feedback)
+            for section_id, feedback in state["feedback"].items()
+        ]
+
+    @staticmethod
+    def _dispatch_all(state: SurveyState) -> list[Send]:
+        return [_section_task(state, cluster, None) for cluster in state["clusters"]]
+
+    async def _prepare_brief(self, state: SurveyState) -> SurveyState:
+        brief = state.get("brief") or await self._survey.synthesize_brief(
+            state["inputs"]
+        )
+        return {"brief": brief}
+
+    async def _cluster_themes(self, state: SurveyState) -> SurveyState:
+        clusters = await self._survey.cluster_themes(state["inputs"], state["brief"])
+        return {"clusters": clusters}
+
+    async def _write_section(self, task: SectionTask) -> SurveyState:
+        inputs, brief, cluster = task["inputs"], task["brief"], task["cluster"]
+        reader_feedback = task["feedback"]
+        feedback = reader_feedback
+        section = await self._survey.draft_section(
+            inputs, brief, cluster, revision_feedback=feedback
+        )
+        while True:
+            review = await self._survey.review_section(section, cluster, brief)
+            if (
+                review.verdict == ReviewVerdict.ACCEPT
+                or section.revision_count >= MAX_REDRAFTS
+            ):
+                break
+            feedback = (
+                f"{reader_feedback}\n\nReviewer: {review.feedback}"
+                if reader_feedback
+                else review.feedback
+            )
+            section = await self._survey.draft_section(
+                inputs,
+                brief,
+                cluster,
+                revision_feedback=feedback,
+                revision_count=section.revision_count + 1,
+            )
         section.accepted = True
-        await stream_service.publish(
+        await self._streams.publish(
             StreamEvent(
-                session_id=session_id,
+                session_id=task["session_id"],
                 event_type=StreamEventType.ARTIFACT_READY,
                 phase=PhaseType.SURVEY,
                 artifact_type=ArtifactType.SURVEY_SECTION,
@@ -113,108 +173,43 @@ async def _review_current_section_node(
                 data=section.model_dump(mode="json"),
             )
         )
-        return {
-            "survey_sections": list(sections.values()),
-            "section_queue": queue[1:],
-        }
+        return {"sections": {section.section_id: section}}
 
-    await stream_service.publish(
-        StreamEvent(
-            session_id=session_id,
-            event_type=StreamEventType.NODE_UPDATE,
-            phase=PhaseType.SURVEY,
-            message=f"Section reviewer requested a revision for {section.title}.",
-            data={"section_id": section.section_id, "feedback": review.feedback},
+    async def _assemble(self, state: SurveyState) -> SurveyState:
+        sections = _ordered_sections(state)
+        document = await self._survey.assemble_document(
+            state["inputs"], state["brief"], sections
         )
-    )
-    return {
-        "revision_feedback_map": {
-            **(state.get("revision_feedback_map") or {}),
-            current_id: review.feedback,
-        },
-        "revision_count_map": {
-            **(state.get("revision_count_map") or {}),
-            current_id: section.revision_count + 1,
-        },
+        return {"document": document}
+
+
+def _section_task(
+    state: SurveyState, cluster: ThemeCluster, feedback: str | None
+) -> Send:
+    task: SectionTask = {
+        "session_id": state["session_id"],
+        "inputs": state["inputs"],
+        "brief": state["brief"],
+        "cluster": cluster,
+        "feedback": feedback,
     }
+    return Send("write_section", task)
 
 
-async def _assemble_survey_node(
-    state: AppGraphState,
-    *,
-    survey_service: SurveyService,
-) -> AppGraphState:
-    sections = _load(state, "survey_sections", SurveySection)
-    document = await survey_service.assemble_document(
-        brief=SurveyBrief.model_validate(state.get("survey_brief")),
-        sections=sections,
-        comparison_rows=_load(state, "method_comparison_table", MethodComparisonRow),
-        papers=_load(state, "selected_papers", CuratedPaper),
-        citation_graph=_citation_graph(state),
+def _ordered_sections(state: SurveyState) -> list[SurveySection]:
+    """Sections in theme order, whichever order they finished in."""
+    sections = state.get("sections", {})
+    return [
+        sections[cluster.cluster_id]
+        for cluster in state["clusters"]
+        if cluster.cluster_id in sections
+    ]
+
+
+def _result(state: SurveyState) -> SurveyResult:
+    return SurveyResult(
+        brief=state["brief"],
+        clusters=state["clusters"],
+        sections=_ordered_sections(state),
+        document=state["document"],
     )
-    summary = SurveySummary(
-        section_ids=[section.section_id for section in sections],
-        completed=True,
-        cluster_count=len(state.get("theme_clusters") or []),
-        brief_ready=True,
-        markdown_ready=True,
-    )
-    return {"final_survey_document": document, "survey_summary": summary}
-
-
-def _entry_node(state: AppGraphState) -> str:
-    # A queue supplied by the caller is a targeted revision: keep the existing themes.
-    if state.get("section_queue"):
-        return "draft_current_section"
-    return "prepare_survey_brief"
-
-
-def build_survey_graph(
-    *,
-    survey_service: SurveyService,
-    stream_service: StreamService,
-    checkpointer,
-):
-    workflow = StateGraph(AppGraphState)
-
-    async def prepare_brief_node(state: AppGraphState) -> AppGraphState:
-        return await _prepare_survey_brief_node(state, survey_service=survey_service)
-
-    async def cluster_node(state: AppGraphState) -> AppGraphState:
-        return await _cluster_themes_node(state, survey_service=survey_service)
-
-    async def draft_node(state: AppGraphState) -> AppGraphState:
-        return await _draft_current_section_node(state, survey_service=survey_service)
-
-    async def review_node(state: AppGraphState) -> AppGraphState:
-        return await _review_current_section_node(
-            state,
-            survey_service=survey_service,
-            stream_service=stream_service,
-        )
-
-    async def assemble_node(state: AppGraphState) -> AppGraphState:
-        return await _assemble_survey_node(state, survey_service=survey_service)
-
-    workflow.add_node("prepare_survey_brief", prepare_brief_node)
-    workflow.add_node("cluster_themes", cluster_node)
-    workflow.add_node("draft_current_section", draft_node)
-    workflow.add_node("review_current_section", review_node)
-    workflow.add_node("assemble_survey", assemble_node)
-
-    workflow.add_conditional_edges(
-        START, _entry_node, ["prepare_survey_brief", "draft_current_section"]
-    )
-    workflow.add_edge("prepare_survey_brief", "cluster_themes")
-    workflow.add_edge("cluster_themes", "draft_current_section")
-    workflow.add_edge("draft_current_section", "review_current_section")
-    workflow.add_conditional_edges(
-        "review_current_section",
-        lambda state: (
-            "draft_current_section" if state.get("section_queue") else "assemble_survey"
-        ),
-        ["draft_current_section", "assemble_survey"],
-    )
-    workflow.add_edge("assemble_survey", END)
-
-    return workflow.compile(checkpointer=checkpointer)

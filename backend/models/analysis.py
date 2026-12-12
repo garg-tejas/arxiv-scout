@@ -48,6 +48,7 @@ class AnalysisSummary(BaseModel):
     selected_paper_ids: list[str] = Field(default_factory=list)
     completed: bool = False
     degraded_paper_ids: list[str] = Field(default_factory=list)
+    failed_paper_ids: list[str] = Field(default_factory=list)
     comparison_row_count: int = 0
     retained_context_node_count: int = 0
     lineage_path_count: int = 0

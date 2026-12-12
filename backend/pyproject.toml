@@ -38,7 +38,7 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 # The script puts the backend root on sys.path before importing from it.
-"scripts/show_graphs.py" = ["E402", "T201"]
+"scripts/show_graphs.py" = ["T201"]
 "scripts/llm_smoke.py" = ["T201"]
 
 [tool.uv]

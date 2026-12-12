@@ -1,0 +1,142 @@
+import unittest
+
+from models.analysis import PaperAnalysis
+from models.enums import CitationEdgeType, EvidenceLevel
+from models.papers import CuratedPaper
+from services.citation_graph_service import assemble_graph, has_method_overlap
+
+
+def paper(paper_id: str, year: int) -> CuratedPaper:
+    return CuratedPaper(paper_id=paper_id, title=f"Title {paper_id}", year=year)
+
+
+def analysis(paper_id: str, *, datasets=(), methodology=()) -> PaperAnalysis:
+    return PaperAnalysis(
+        paper_id=paper_id, datasets=list(datasets), methodology=list(methodology)
+    )
+
+
+def ref(paper_id: str, citations: int = 1) -> dict:
+    return {
+        "paperId": paper_id,
+        "title": f"Context {paper_id}",
+        "citationCount": citations,
+    }
+
+
+def edges(graph, relation):
+    return {
+        (e.source, e.target, e.evidence_level)
+        for e in graph.edges
+        if e.relation == relation
+    }
+
+
+class DirectExtensionTests(unittest.TestCase):
+    def build(self, *, newer_cites_older=True, **analyses):
+        newer, older = paper("new", 2022), paper("old", 2020)
+        contexts = {
+            "new": {"references": [ref("old")] if newer_cites_older else []},
+            "old": {"references": [] if newer_cites_older else [ref("new")]},
+        }
+        return assemble_graph(
+            [newer, older],
+            [
+                analyses.get("new", analysis("new")),
+                analyses.get("old", analysis("old")),
+            ],
+            contexts,
+        )
+
+    def test_citer_extends_cited_when_they_share_a_dataset(self):
+        graph = self.build(
+            new=analysis("new", datasets=["Cora"]),
+            old=analysis("old", datasets=["cora"]),
+        )
+        self.assertEqual(
+            edges(graph, CitationEdgeType.EXTENDS),
+            {("new", "old", EvidenceLevel.DIRECT)},
+        )
+        self.assertEqual(
+            edges(graph, CitationEdgeType.CITES), {("new", "old", EvidenceLevel.DIRECT)}
+        )
+
+    def test_unrelated_papers_that_cite_each_other_do_not_extend(self):
+        graph = self.build(
+            new=analysis("new", datasets=["a"], methodology=["graph attention"]),
+            old=analysis("old", datasets=["b"], methodology=["image segmentation"]),
+        )
+        self.assertEqual(edges(graph, CitationEdgeType.EXTENDS), set())
+
+    def test_an_older_paper_never_extends_a_newer_one(self):
+        graph = self.build(
+            newer_cites_older=False,
+            new=analysis("new", datasets=["cora"]),
+            old=analysis("old", datasets=["cora"]),
+        )
+        self.assertEqual(edges(graph, CitationEdgeType.EXTENDS), set())
+
+    def test_three_shared_method_terms_count_as_overlap_but_one_does_not(self):
+        first = analysis("a", methodology=["Sparse attention over graph neighborhoods"])
+        close = analysis("b", methodology=["sparse graph attention with neighborhoods"])
+        far = analysis("c", methodology=["graph pooling"])
+        self.assertTrue(has_method_overlap(first, close))
+        self.assertFalse(has_method_overlap(first, far))
+        self.assertFalse(has_method_overlap(first, None))
+
+
+class InferredExtensionTests(unittest.TestCase):
+    def test_bridge_through_a_context_paper_points_from_citer_to_cited(self):
+        newer, older = paper("new", 2023), paper("old", 2020)
+        contexts = {
+            "new": {"references": [ref("bridge", citations=50)]},
+            "old": {"citations": [ref("bridge", citations=50)]},
+        }
+        graph = assemble_graph(
+            [newer, older],
+            [
+                analysis("new", datasets=["cora"]),
+                analysis("old", datasets=["cora"]),
+            ],
+            contexts,
+        )
+        self.assertEqual(
+            edges(graph, CitationEdgeType.EXTENDS),
+            {("new", "old", EvidenceLevel.INFERRED)},
+        )
+        self.assertEqual([n.node_id for n in graph.context_nodes], ["bridge"])
+        self.assertTrue(graph.lineage_paths)
+
+    def test_context_paper_shared_by_two_seeds_becomes_a_shared_foundation(self):
+        seeds = [paper("a", 2021), paper("b", 2022)]
+        contexts = {
+            "a": {"references": [ref("base")]},
+            "b": {"references": [ref("base")]},
+        }
+        graph = assemble_graph(seeds, [analysis("a"), analysis("b")], contexts)
+        self.assertEqual(
+            edges(graph, CitationEdgeType.SHARED_FOUNDATION),
+            {("a", "b", EvidenceLevel.INFERRED)},
+        )
+
+    def test_low_signal_single_seed_context_is_dropped(self):
+        graph = assemble_graph(
+            [paper("a", 2021)],
+            [analysis("a")],
+            {"a": {"references": [ref("minor", citations=2)]}},
+        )
+        self.assertEqual(graph.context_nodes, [])
+
+    def test_missing_context_for_a_seed_still_builds_a_graph(self):
+        graph = assemble_graph(
+            [paper("a", 2021), paper("b", 2022)],
+            [analysis("a"), analysis("b")],
+            {"a": {}, "b": {}},
+        )
+        self.assertEqual(len(graph.seed_nodes), 2)
+        self.assertEqual(graph.edges, [])
+        self.assertIn("No strong citation lineage", graph.narrative_summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

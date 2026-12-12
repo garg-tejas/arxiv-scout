@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     hf_secondary_model: str = "Qwen/Qwen3.5-9B:together"
     llm_timeout_seconds: float = 45.0
     llm_max_retries: int = 2
+    llm_max_concurrency: int = 4
+    log_level: str = "INFO"
     langsmith_tracing: bool = False
     langsmith_api_key: str | None = None
     langsmith_project: str = "arxiv-literature-scout"
