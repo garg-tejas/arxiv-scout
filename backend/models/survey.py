@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from models.enums import ReviewVerdict
+
+MAX_BRIEF_CHARS = 4000
 
 
 class SurveyBrief(BaseModel):
@@ -15,6 +17,14 @@ class SurveyBrief(BaseModel):
 class StartSurveyRequest(BaseModel):
     skip: bool = False
     brief: SurveyBrief | None = None
+
+    @field_validator("brief")
+    @classmethod
+    def _bound_brief(cls, brief: SurveyBrief | None) -> SurveyBrief | None:
+        # Limited here, not on SurveyBrief, so model-written briefs are unaffected.
+        if brief and len(brief.model_dump_json()) > MAX_BRIEF_CHARS:
+            raise ValueError(f"Survey brief exceeds {MAX_BRIEF_CHARS} characters.")
+        return brief
 
 
 class ThemeCluster(BaseModel):
@@ -71,9 +81,11 @@ class SurveySummary(BaseModel):
 
 
 class SurveyRevisionRequestItem(BaseModel):
-    section_id: str
-    feedback: str
+    section_id: str = Field(max_length=200)
+    feedback: str = Field(max_length=2000)
 
 
 class SurveyRevisionRequest(BaseModel):
-    revisions: list[SurveyRevisionRequestItem] = Field(default_factory=list)
+    revisions: list[SurveyRevisionRequestItem] = Field(
+        default_factory=list, max_length=12
+    )

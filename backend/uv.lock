@@ -55,13 +55,13 @@ dependencies = [
     { name = "langgraph-checkpoint-sqlite" },
     { name = "openai" },
     { name = "pydantic-settings" },
-    { name = "ruff" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "cairosvg" },
+    { name = "ruff" },
 ]
 
 [package.metadata]
@@ -74,12 +74,14 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.0.3" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "pydantic-settings", specifier = ">=2.6.1" },
-    { name = "ruff", specifier = ">=0.15.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "cairosvg", specifier = ">=2.9.0" }]
+dev = [
+    { name = "cairosvg", specifier = ">=2.9.0" },
+    { name = "ruff", specifier = ">=0.15.5" },
+]
 
 [[package]]
 name = "cairocffi"

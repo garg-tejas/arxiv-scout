@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
+
+import httpx
 
 from integrations.firecrawl import FirecrawlClient
 from integrations.llm import LLMRouter
@@ -12,6 +15,8 @@ from prompts.analysis import (
     build_paper_analyzer_user_prompt,
 )
 from services.analysis_source import prepare_analysis_source
+
+logger = logging.getLogger(__name__)
 
 SECTION_HINTS = (
     "abstract",
@@ -46,7 +51,9 @@ class AnalysisService:
         )
         truncated_text, source_coverage = prepare_analysis_source(
             source_text,
-            "fetched_text" if quality == AnalysisQuality.FULL_TEXT else "title_abstract",
+            "fetched_text"
+            if quality == AnalysisQuality.FULL_TEXT
+            else "title_abstract",
         )
 
         paper_metadata_json = json.dumps(self._build_paper_metadata(paper), indent=2)
@@ -78,7 +85,12 @@ class AnalysisService:
 
     async def _fetch_full_text(self, arxiv_id: str) -> str | None:
         arxiv_url = f"https://arxiv.org/html/{arxiv_id}"
-        payload = await self.firecrawl_client.fetch_paper(arxiv_url)
+        try:
+            payload = await self.firecrawl_client.fetch_paper(arxiv_url)
+        except (httpx.HTTPError, ValueError):
+            # One unreadable page must not fail the run; the abstract is used instead.
+            logger.warning("Full-text fetch failed for %s", arxiv_id, exc_info=True)
+            return None
         if not payload:
             return None
 

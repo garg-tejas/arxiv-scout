@@ -4,6 +4,7 @@ import logging
 from datetime import timedelta
 from uuid import uuid4
 
+from graph.checkpoint import get_run_config
 from graph.commands import GraphCommand
 from models.analysis import AnalysisSummary
 from models.discovery import SteeringPreferences
@@ -21,7 +22,6 @@ from models.papers import CuratedPaper
 from models.session import PendingInterrupt, SessionSnapshot, utc_now
 from models.survey import SurveyBrief, SurveyRevisionRequest, SurveySummary
 from persistence.session_store import SessionStore
-from graph.checkpoint import get_run_config
 from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
@@ -207,7 +207,7 @@ class SessionService:
                     event_type=StreamEventType.ERROR,
                     phase=PhaseType.DISCOVERY,
                     message="Discovery topic interpretation failed.",
-                    data={"error": str(exc), "topic": snapshot.topic},
+                    data={"topic": snapshot.topic},
                 )
             )
             raise SessionExecutionError(
@@ -316,7 +316,6 @@ class SessionService:
                     event_type=StreamEventType.ERROR,
                     phase=PhaseType.DISCOVERY,
                     message="Discovery fetch failed.",
-                    data={"error": str(exc)},
                 )
             )
             raise SessionExecutionError("Discovery fetch failed.") from exc
@@ -613,17 +612,15 @@ class SessionService:
                     event_type=StreamEventType.ERROR,
                     phase=PhaseType.ANALYSIS,
                     message="Analysis pipeline failed.",
-                    data={"error": str(exc), "selected_paper_ids": selected_ids},
+                    data={"selected_paper_ids": selected_ids},
                 )
             )
             raise SessionExecutionError("Analysis pipeline failed.") from exc
 
         degraded_ids = list(state.get("degraded_paper_ids") or [])
-        analyses = [analysis for analysis in state.get("paper_analyses") or []]
+        analyses = list(state.get("paper_analyses") or [])
         citation_graph = state.get("citation_graph")
-        method_comparison_table = [
-            row for row in state.get("method_comparison_table") or []
-        ]
+        method_comparison_table = list(state.get("method_comparison_table") or [])
 
         snapshot.paper_analyses = analyses
         snapshot.method_comparison_table = method_comparison_table
@@ -742,37 +739,13 @@ class SessionService:
             )
             return snapshot
 
-        survey_brief = brief or await self.survey_service.synthesize_brief(snapshot)
+        self._reset_survey_state(snapshot)
         try:
-            state = await self.survey_graph.ainvoke(
-                {
-                    "session_id": session_id,
-                    "snapshot": snapshot.model_dump(mode="json"),
-                    "survey_brief": survey_brief,
-                    "selected_papers": [
-                        paper.model_dump(mode="json")
-                        for paper in self._resolve_selected_analysis_papers(snapshot)
-                    ],
-                    "paper_analyses": [
-                        analysis.model_dump(mode="json")
-                        for analysis in snapshot.paper_analyses
-                    ],
-                    "method_comparison_table": [
-                        row.model_dump(mode="json")
-                        for row in snapshot.method_comparison_table
-                    ],
-                    "citation_graph": snapshot.citation_graph.model_dump(mode="json")
-                    if snapshot.citation_graph
-                    else None,
-                },
-                config=get_run_config(session_id, namespace="survey"),
-            )
+            state = await self._run_survey_graph(snapshot, brief=brief)
         except Exception as exc:
             logger.exception("Survey generation failed for session %s", session_id)
             await self._mark_survey_failure(
-                snapshot,
-                message="Survey generation failed.",
-                error=exc,
+                snapshot, message="Survey generation failed."
             )
             raise SessionExecutionError("Survey generation failed.") from exc
         return await self._project_survey_state_from_graph(snapshot, state)
@@ -802,9 +775,6 @@ class SessionService:
         except ValueError as exc:
             raise SessionTransitionError(str(exc)) from exc
 
-        cluster_map = {
-            cluster.cluster_id: cluster for cluster in snapshot.theme_clusters
-        }
         section_map = {
             section.section_id: section for section in snapshot.survey_sections
         }
@@ -839,46 +809,12 @@ class SessionService:
         )
 
         try:
-            selected_papers = self._resolve_selected_analysis_papers(snapshot)
-            state = await self.survey_graph.ainvoke(
-                {
-                    "session_id": session_id,
-                    "snapshot": snapshot.model_dump(mode="json"),
-                    "survey_brief": snapshot.survey_brief,
-                    "selected_papers": [
-                        paper.model_dump(mode="json") for paper in selected_papers
-                    ],
-                    "paper_analyses": [
-                        analysis.model_dump(mode="json")
-                        for analysis in snapshot.paper_analyses
-                    ],
-                    "method_comparison_table": [
-                        row.model_dump(mode="json")
-                        for row in snapshot.method_comparison_table
-                    ],
-                    "citation_graph": snapshot.citation_graph.model_dump(mode="json")
-                    if snapshot.citation_graph
-                    else None,
-                    "theme_clusters": [
-                        cluster.model_dump(mode="json")
-                        for cluster in snapshot.theme_clusters
-                    ],
-                    "survey_sections": [
-                        section.model_dump(mode="json")
-                        for section in snapshot.survey_sections
-                    ],
-                    "revision_feedback_map": revision_map,
-                    "section_queue": list(revision_map.keys()),
-                },
-                config=get_run_config(session_id, namespace="survey"),
+            state = await self._run_survey_graph(
+                snapshot, brief=snapshot.survey_brief, revisions=revision_map
             )
         except Exception as exc:
             logger.exception("Survey revision failed for session %s", session_id)
-            await self._mark_survey_failure(
-                snapshot,
-                message="Survey revision failed.",
-                error=exc,
-            )
+            await self._mark_survey_failure(snapshot, message="Survey revision failed.")
             raise SessionExecutionError("Survey revision failed.") from exc
 
         return await self._project_survey_state_from_graph(snapshot, state)
@@ -1095,18 +1031,45 @@ class SessionService:
         snapshot.final_survey_document = None
         snapshot.survey_summary = SurveySummary()
 
+    async def _run_survey_graph(
+        self,
+        snapshot: SessionSnapshot,
+        *,
+        brief: SurveyBrief | None,
+        revisions: dict[str, str] | None = None,
+    ) -> dict:
+        # The checkpointer keeps keys between runs, so every survey key is set here.
+        # A non-empty section_queue makes the graph revise instead of regenerate.
+        return await self.survey_graph.ainvoke(
+            {
+                "session_id": snapshot.session_id,
+                "snapshot": snapshot.model_dump(mode="json"),
+                "survey_brief": brief,
+                "selected_papers": self._resolve_selected_analysis_papers(snapshot),
+                "paper_analyses": snapshot.paper_analyses,
+                "method_comparison_table": snapshot.method_comparison_table,
+                "citation_graph": snapshot.citation_graph,
+                "theme_clusters": snapshot.theme_clusters,
+                "survey_sections": snapshot.survey_sections,
+                "section_queue": list(revisions or {}),
+                "revision_feedback_map": revisions or {},
+                "revision_count_map": {},
+                "final_survey_document": None,
+            },
+            config=get_run_config(snapshot.session_id, namespace="survey"),
+        )
+
     async def _mark_survey_failure(
         self,
         snapshot: SessionSnapshot,
         *,
         message: str,
-        error: Exception,
     ) -> None:
         snapshot.status = SessionStatus.ERROR
         snapshot.current_phase = PhaseType.SURVEY
         snapshot.current_checkpoint = CheckpointType.NONE
         snapshot.pending_interrupt = None
-        snapshot.allowed_actions = []
+        snapshot.allowed_actions = [AllowedAction.START_SURVEY]
         snapshot.artifact_status[ArtifactType.SURVEY_SECTION.value] = (
             ArtifactStatusValue.FAILED
         )
@@ -1121,7 +1084,6 @@ class SessionService:
                 event_type=StreamEventType.ERROR,
                 phase=PhaseType.SURVEY,
                 message=message,
-                data={"error": str(error)},
             )
         )
 

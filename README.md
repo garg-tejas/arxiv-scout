@@ -57,7 +57,7 @@ If you want a written survey:
 - The LangGraph **survey subgraph** then:
   - clusters your approved papers into themes,
   - drafts one section per cluster (Qwen 3.5 9B via Hugging Face Router),
-  - runs a section‑level review agent that either accepts or requests at most one more revision,
+  - runs a section‑level review agent that either accepts or requests a redraft (at most two),
   - assembles:
     - a short introduction,
     - the themed sections,
@@ -83,7 +83,7 @@ There are four main human checkpoints:
 Each checkpoint:
 
 - appears in the REST contract as a dedicated endpoint, and
-- is modeled as an interrupt / waiting state in the graphs, with allowed actions listed.
+- is recorded as a waiting state on the session, with allowed actions listed.
 
 ---
 
@@ -91,14 +91,14 @@ Each checkpoint:
 
 - **Backend**
   - FastAPI
-  - LangGraph (discovery, analysis, survey, supervisor graphs)
+  - LangGraph (discovery, analysis, survey graphs)
   - SQLite (sessions + events + LangGraph SQLite checkpointer)
 - **LLM providers**
   - Hugging Face Router (`openai/gpt-oss-120b:novita`) for most agents (search, steering, curation, analysis, survey orchestration)
   - Hugging Face Router (`Qwen/Qwen3.5-9B:together`) for the **section writer** agent
 - **External services**
   - Semantic Scholar API – discovery + citation graph context
-  - arXiv API – topic search + canonical metadata
+  - arXiv API – canonical metadata
   - Firecrawl – fetch and normalize HTML from `arxiv.org/html/*`
 - **Frontend**
   - React 18
@@ -115,7 +115,7 @@ Each checkpoint:
 
 - Python **3.11+**
 - [`uv`](https://github.com/astral-sh/uv) for backend dependency management
-- Node **18+** and **pnpm** for the frontend
+- Node **24** (see `frontend/.node-version`) and **pnpm** for the frontend
 - API keys:
   - Semantic Scholar
   - Firecrawl
@@ -241,7 +241,7 @@ Sessions live in SQLite and are kept for 7 days after the last update.
 ```text
 backend/
   app/          # FastAPI app, config, routes
-  graph/        # LangGraph graphs (discovery, analysis, survey, supervisor, checkpointing)
+  graph/        # LangGraph graphs (discovery, analysis, survey, checkpointing)
   models/       # Pydantic models and enums
   integrations/ # Semantic Scholar, arXiv, Firecrawl, and Hugging Face LLM adapters
   persistence/  # SQLite database manager and session store
@@ -257,4 +257,15 @@ Paper analysis now records server-derived source kind, normalized/provided chara
 
 The full_text quality enum is retained for compatibility but means the fetched content passed an existing heuristic, not that every section reached the model. Inputs are capped at 18,000 normalized characters. Hashes do not preserve the source; an immutable snapshot and quote-level claim validation remain future work. Coverage is not a claim of extraction accuracy or citation correctness. No external fetch or model call was run to validate this change.
 
-Offline checks from backend/: `.venv/Scripts/python.exe -m unittest discover -s tests -p test_analysis_source.py -q`. These use synthetic text and fake fetch/router objects. The frontend checkout lacks installed dependencies; the changed analysis/API graph was checked using existing compatible React 19/TypeScript types, with only a Vite environment declaration stub, rather than a full frontend build.
+## Checks
+
+CI runs these on every pull request. The tests use fake LLM and fetch clients, so no API keys are needed.
+
+```bash
+cd backend
+uv run ruff check .
+uv run python -m unittest discover -s tests
+
+cd ../frontend
+pnpm build
+```
