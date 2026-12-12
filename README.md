@@ -1,8 +1,6 @@
 # ArXiv Literature Scout
 
-A research assistant that takes you from a vague topic to a curated paper set and, optionally, a structured Markdown survey. You steer at four review checkpoints; the system does the discovery, per-paper analysis, citation mapping and drafting in between.
-
-It does not replace reading. It automates the discovery and comparison work around it.
+A research pipeline that takes a free-text topic to a curated paper set and, optionally, a structured Markdown survey. A human-in-the-loop state machine with four review checkpoints drives discovery, parallel per-paper analysis, citation-graph construction and section-by-section survey drafting. Survey references come from the analyzed papers, not from model output.
 
 ## What it does
 
@@ -16,7 +14,7 @@ It does not replace reading. It automates the discovery and comparison work arou
 ### Analysis
 
 - Fetches full text from `arxiv.org/html/{id}` through **Firecrawl**; falls back to title and abstract when the text is missing or not usable. Each analysis records which input it used, its size, whether it was truncated, and hashes of the source and the excerpt sent to the model (inputs are capped at 18,000 characters).
-- Analyzes papers in parallel. A paper that fails is reported in `failed_paper_ids` and does not stop the others; the run only fails if no paper could be analyzed.
+- Analyzes up to 8 approved papers per run in parallel (LangGraph `Send` fan-out, bounded LLM concurrency). A paper that fails is reported in `failed_paper_ids` and does not stop the others; the run only fails if no paper could be analyzed.
 - Extracts core claim, methodology, datasets, metrics, benchmarks, limitations and explicit citations per paper.
 - Builds a citation graph from Semantic Scholar one-hop context: `cites` / `cited_by` edges between your papers, retained context papers, `shared_foundation` links, and `extends` edges. An `extends` edge points from the citing paper to the cited one, needs the citer to be the same age or newer, and needs real overlap (a shared dataset or benchmark, or at least three shared method terms). Edges inferred through a context paper are marked `inferred`.
 - Derives a method comparison table from the analyses.
@@ -102,18 +100,6 @@ A `backend/Dockerfile` builds a runnable image (`docker build -t arxiv-scout-bac
 | `GET /health` | Liveness and database check |
 
 Sessions are kept for 7 days after their last update.
-
-## Limitations
-
-This is a single-user tool, not a hosted service.
-
-- **No authentication, rate limiting or spend limits.** Anyone who can reach the API can start LLM and scraping work with your keys. Run it locally or behind your own access control.
-- **Long steps are synchronous requests.** Discovery, analysis and survey generation hold the HTTP request open until they finish (typically tens of seconds to a few minutes); progress is visible over SSE. A restart during a step marks the session `error` and the step must be retried.
-- **One process.** Session locks and SSE fan-out live in memory, and storage is a single SQLite file.
-- Analysis is capped at 8 papers per run (approve more, then pick which to analyze).
-- Firecrawl can struggle on math-heavy pages; analysis then falls back to the abstract and says so.
-- Citation graph quality depends on Semantic Scholar coverage, and `extends` edges are heuristic, not a judgement of the papers.
-- Survey wording comes from the model; the reference list comes from your papers, not the model. Export is Markdown only.
 
 ## Checks
 
