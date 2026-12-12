@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from functools import partial
 
 import httpx
 
@@ -44,7 +45,8 @@ class ArxivClient:
         for start in range(0, len(unique_ids), MAX_IDS_PER_REQUEST):
             batch = unique_ids[start : start + MAX_IDS_PER_REQUEST]
             response = await get_with_rate_limit_retries(
-                lambda batch=batch: self._client.get(
+                partial(
+                    self._client.get,
                     self.api_url,
                     params={"id_list": ",".join(batch), "max_results": len(batch)},
                 ),

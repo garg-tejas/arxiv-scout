@@ -114,6 +114,7 @@ class SurveyWorkflow:
             validate=validate,
             pending=(ArtifactType.SURVEY_SECTION, ArtifactType.FINAL_SURVEY_MARKDOWN),
         )
+        brief = snapshot.survey_brief
         await self._ctx.emit(
             snapshot,
             StreamEventType.NODE_UPDATE,
@@ -121,10 +122,12 @@ class SurveyWorkflow:
             data={"section_ids": list(feedback)},
         )
         async with self._ctx.guarded(snapshot, message="Survey revision failed."):
+            if brief is None:
+                raise SessionTransitionError("Survey brief is missing.")
             result = await self._pipeline.revise(
                 session_id,
                 survey_inputs(snapshot),
-                snapshot.survey_brief,
+                brief,
                 snapshot.theme_clusters,
                 snapshot.survey_sections,
                 feedback,

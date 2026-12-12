@@ -24,7 +24,7 @@ def merge_sections(
 class SurveyState(TypedDict, total=False):
     session_id: str
     inputs: SurveyInputs
-    brief: SurveyBrief | None
+    brief: SurveyBrief
     clusters: list[ThemeCluster]
     # Section id -> reader feedback; non-empty means "revise these sections only".
     feedback: dict[str, str]
@@ -68,10 +68,10 @@ class SurveyPipeline:
         inputs: SurveyInputs,
         brief: SurveyBrief | None,
     ) -> SurveyResult:
-        state = await self.graph.ainvoke(
-            {"session_id": session_id, "inputs": inputs, "brief": brief}
-        )
-        return _result(state)
+        initial: SurveyState = {"session_id": session_id, "inputs": inputs}
+        if brief is not None:
+            initial["brief"] = brief
+        return _result(await self.graph.ainvoke(initial))
 
     async def revise(
         self,
@@ -98,7 +98,11 @@ class SurveyPipeline:
         workflow = StateGraph(SurveyState)
         workflow.add_node("prepare_brief", self._prepare_brief)
         workflow.add_node("cluster_themes", self._cluster_themes)
-        workflow.add_node("write_section", self._write_section)
+        workflow.add_node(
+            "write_section",
+            self._write_section,  # type: ignore[arg-type]
+            input_schema=SectionTask,
+        )
         workflow.add_node("assemble", self._assemble)
 
         workflow.add_conditional_edges(
@@ -136,7 +140,7 @@ class SurveyPipeline:
         clusters = await self._survey.cluster_themes(state["inputs"], state["brief"])
         return {"clusters": clusters}
 
-    async def _write_section(self, task: SectionTask) -> SurveyState:
+    async def _write_section(self, task: SectionTask, /) -> SurveyState:
         inputs, brief, cluster = task["inputs"], task["brief"], task["cluster"]
         reader_feedback = task["feedback"]
         feedback = reader_feedback

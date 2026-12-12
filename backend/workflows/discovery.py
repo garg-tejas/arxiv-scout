@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from models.discovery import SteeringPreferences
 from models.enums import (
     AllowedAction,
     ArtifactStatusValue,
@@ -108,10 +109,8 @@ class DiscoveryWorkflow:
             data={"topic": snapshot.topic},
         )
         async with self._ctx.guarded(snapshot, message="Discovery fetch failed."):
-            shortlist, rows = await self._service.build_shortlist(
-                topic=snapshot.topic or "",
-                interpretation=snapshot.search_interpretation,
-                steering=snapshot.steering_preferences,
+            shortlist, rows = await self._shortlist(
+                snapshot, snapshot.steering_preferences
             )
             await self._publish_shortlist(
                 snapshot, shortlist, rows, "Curated shortlist is ready for review."
@@ -147,11 +146,7 @@ class DiscoveryWorkflow:
                     "steering_preferences": steering.model_dump(mode="json"),
                 },
             )
-            shortlist, rows = await self._service.build_shortlist(
-                topic=snapshot.topic or "",
-                interpretation=snapshot.search_interpretation,
-                steering=steering,
-            )
+            shortlist, rows = await self._shortlist(snapshot, steering)
             snapshot.steering_preferences = steering
             await self._publish_shortlist(
                 snapshot,
@@ -200,6 +195,17 @@ class DiscoveryWorkflow:
             data={"approved_papers": snapshot.approved_papers},
         )
         return snapshot
+
+    async def _shortlist(
+        self, snapshot: SessionSnapshot, steering: SteeringPreferences
+    ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
+        if snapshot.search_interpretation is None:
+            raise SessionTransitionError("Session has no interpreted topic.")
+        return await self._service.build_shortlist(
+            topic=snapshot.topic or "",
+            interpretation=snapshot.search_interpretation,
+            steering=steering,
+        )
 
     async def _publish_shortlist(
         self,

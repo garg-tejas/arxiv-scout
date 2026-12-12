@@ -94,7 +94,7 @@ class SessionStore:
                 WHERE session_id = ?
                 ORDER BY id ASC
             """
-            params = (session_id,)
+            params: tuple[str | int, ...] = (session_id,)
         else:
             query = """
                 SELECT id, payload_json

@@ -80,7 +80,11 @@ class AnalysisPipeline:
 
     def _build(self):
         workflow = StateGraph(AnalysisState)
-        workflow.add_node("analyze_paper", self._analyze_paper)
+        workflow.add_node(
+            "analyze_paper",
+            self._analyze_paper,  # type: ignore[arg-type]
+            input_schema=PaperTask,
+        )
         workflow.add_node("build_citation_graph", self._build_citation_graph)
         workflow.add_node("build_comparison_table", self._build_comparison_table)
 
@@ -98,7 +102,7 @@ class AnalysisPipeline:
             for paper in state["papers"]
         ]
 
-    async def _analyze_paper(self, task: PaperTask) -> AnalysisState:
+    async def _analyze_paper(self, task: PaperTask, /) -> AnalysisState:
         paper = task["paper"]
         try:
             analysis = await self._analysis.analyze_paper(paper)
