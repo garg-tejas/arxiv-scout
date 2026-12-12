@@ -1,271 +1,133 @@
 # ArXiv Literature Scout
 
-ArXiv Literature Scout is a small research assistant that helps you go from a vague topic to a curated paper set and, if you want, a structured survey in Markdown.
+A research assistant that takes you from a vague topic to a curated paper set and, optionally, a structured Markdown survey. You steer at four review checkpoints; the system does the discovery, per-paper analysis, citation mapping and drafting in between.
 
-You give it a topic. It proposes search angles, pulls papers, lets you steer what counts as “relevant”, runs proper per‑paper analysis, and can finally draft a survey with sections, a method comparison table, and references.
-
-The point is not to replace reading. It’s to automate the boring bits around discovery and comparison so you can spend your time actually understanding the papers.
-
----
+It does not replace reading. It automates the discovery and comparison work around it.
 
 ## What it does
 
 ### Discovery
 
-- Takes a free‑text topic and turns it into:
-  - a normalized topic string, and
-  - 3–4 distinct search angles.
-- Uses **Semantic Scholar** and **arXiv** to fetch candidates for each angle.
-- Runs a **single batched LLM curation step** to:
-  - pick a shortlist; and
-  - build a preliminary “method extraction” table (model type, datasets, metrics, benchmarks).
-- Lets you:
-  - confirm or tweak the interpreted topic,
-  - approve or replace the shortlist,
-  - “nudge” discovery with free‑text steering (for example: “focus on retrieval‑augmented LLMs on MMLU, skip survey papers”).
-
-Under the hood this is a LangGraph **discovery subgraph**. The graph state is the canonical runtime state; the REST `SessionSnapshot` is a projection used by the API and SSE stream.
+- Turns a free-text topic into a normalized topic and 3–4 distinct search angles.
+- Fetches candidates for each angle from **Semantic Scholar**, then enriches them with **arXiv** metadata in one batched request (falling back to Semantic Scholar metadata if arXiv is unavailable).
+- Runs one batched LLM curation step that picks a shortlist and a preliminary method table (model type, dataset, metrics, benchmarks).
+- Lets you confirm the interpreted topic, replace the approved set, and "nudge" the search with free-text steering (for example "focus on retrieval-augmented LLMs, skip survey papers"). Approvals survive a nudge.
 
 ### Analysis
 
-Once you’re happy with the approved set:
-
-- Fetches full text from `https://arxiv.org/html/{id}` via **Firecrawl** when possible.
-- Falls back to abstract + metadata when full text isn’t usable.
-- For each paper, runs an LLM‑based **Paper Analyzer** that extracts:
-  - core claim
-  - methodology (normalized into short bullet‑like lines)
-  - datasets / metrics / benchmarks
-  - limitations
-  - explicit citations
-- Builds a deterministic **citation graph** using **Semantic Scholar**:
-  - seed nodes = your approved papers
-  - context nodes = high‑signal one‑hop neighbors
-  - edges capture `CITES`, `CITED_BY`, `SHARED_FOUNDATION`, and `EXTENDS` relationships
-- Derives a **method comparison table** from the structured analyses.
-
-All of this runs through a LangGraph **analysis subgraph** with a shared SQLite checkpointer. The graph emits stream events for “analysis ready”, “citation graph ready”, etc., which the SSE endpoint forwards to the frontend.
+- Fetches full text from `arxiv.org/html/{id}` through **Firecrawl**; falls back to title and abstract when the text is missing or not usable. Each analysis records which input it used, its size, whether it was truncated, and hashes of the source and the excerpt sent to the model (inputs are capped at 18,000 characters).
+- Analyzes papers in parallel. A paper that fails is reported in `failed_paper_ids` and does not stop the others; the run only fails if no paper could be analyzed.
+- Extracts core claim, methodology, datasets, metrics, benchmarks, limitations and explicit citations per paper.
+- Builds a citation graph from Semantic Scholar one-hop context: `cites` / `cited_by` edges between your papers, retained context papers, `shared_foundation` links, and `extends` edges. An `extends` edge points from the citing paper to the cited one, needs the citer to be the same age or newer, and needs real overlap (a shared dataset or benchmark, or at least three shared method terms). Edges inferred through a context paper are marked `inferred`.
+- Derives a method comparison table from the analyses.
 
 ### Survey (optional)
 
-If you want a written survey:
+- Takes a survey brief from you or synthesizes one from the topic, your steering, the analyses and the citation graph.
+- Clusters the analyzed papers into themes, then drafts and reviews one section per theme in parallel. The reviewer accepts or requests a redraft, at most twice per section.
+- Assembles introduction, sections, comparison table, conclusion and a reference list into one Markdown document.
+- At the review checkpoint you can approve it or send per-section revision feedback; only those sections are rewritten.
 
-- You can provide a **survey brief** (angle, audience, emphasis, comparisons), or let the system synthesize one from:
-  - the topic + search interpretation,
-  - your steering preferences,
-  - the analysis and comparison table.
-- The LangGraph **survey subgraph** then:
-  - clusters your approved papers into themes,
-  - drafts one section per cluster (Qwen 3.5 9B via Hugging Face Router),
-  - runs a section‑level review agent that either accepts or requests a redraft (at most two),
-  - assembles:
-    - a short introduction,
-    - the themed sections,
-    - the method comparison table,
-    - a conclusion,
-    - and a reference list with arXiv links,
-      into a single **Markdown document**.
-- At the final survey checkpoint you can:
-  - approve the survey; or
-  - send **targeted revision requests** per section (e.g. “make this section contrast baselines more explicitly”), which updates only those sections and rebuilds the final document.
+### Checkpoints
 
-Again, this is a LangGraph **survey subgraph**; targeted revisions are modeled as a queue inside graph state so only the requested sections get regenerated.
+1. **Topic confirmation**
+2. **Shortlist review** (approve, nudge, or start analysis)
+3. **Survey brief** (provide one or skip)
+4. **Survey review** (approve or revise sections)
 
-### Checkpoints and interrupts
+If a step fails, the session returns to the checkpoint it started from with status `error`, so the same action can be retried.
 
-There are four main human checkpoints:
+## Architecture
 
-1. **Topic interpretation** – accept or fix the inferred topic + angles.
-2. **Shortlist review** – approve the final paper set, adjust approvals, or steer with a nudge.
-3. **Survey brief** – provide an explicit brief or ask for an automatic one.
-4. **Survey review** – approve the final survey or request targeted section revisions.
+```text
+backend/
+  app/           FastAPI app: routes, error handlers, logging, wiring (container.py)
+  workflows/     One module per phase (discovery, analysis, survey) over shared
+                 plumbing (context.py) and pure state changes (transitions.py)
+  graph/         LangGraph pipelines for the two parallel phases (analysis, survey)
+  services/      Discovery, analysis, citation graph, survey, streaming, session facade
+  integrations/  Semantic Scholar, arXiv, Firecrawl, LLM router, shared HTTP retry
+  persistence/   SQLite: sessions (snapshot JSON) and events
+  models/        Pydantic models and enums
+frontend/        React 18 + TypeScript + Vite
+```
 
-Each checkpoint:
-
-- appears in the REST contract as a dedicated endpoint, and
-- is recorded as a waiting state on the session, with allowed actions listed.
-
----
-
-## Tech stack
-
-- **Backend**
-  - FastAPI
-  - LangGraph (discovery, analysis, survey graphs)
-  - SQLite (sessions + events + LangGraph SQLite checkpointer)
-- **LLM providers**
-  - Hugging Face Router (`openai/gpt-oss-120b:novita`) for most agents (search, steering, curation, analysis, survey orchestration)
-  - Hugging Face Router (`Qwen/Qwen3.5-9B:together`) for the **section writer** agent
-- **External services**
-  - Semantic Scholar API – discovery + citation graph context
-  - arXiv API – canonical metadata
-  - Firecrawl – fetch and normalize HTML from `arxiv.org/html/*`
-- **Frontend**
-  - React 18
-  - TypeScript
-  - Vite
-- **Tracing (optional)**
-  - LangSmith / LangChain tracing behind an env flag
-
----
+- **The session snapshot is the single source of truth.** It is a JSON document in SQLite. LangGraph is used only for the two phases that fan out (per-paper analysis, per-section writing); those graphs are stateless and keep no checkpoints.
+- **Workflows own state changes.** Each phase claims the session atomically (check the action is allowed, mark it `running`, persist) before doing slow work, so a second submit during a run gets `409`. Failures, including cancellation, are turned into a recoverable `error` state in one place.
+- **Restart recovery.** Sessions left `running` by a crashed or restarted process are marked `error` at startup and can be retried.
+- **Errors map to HTTP in one place:** unknown session `404`, action not allowed now `409`, an upstream step failed `502`. Error text sent to clients and events never includes provider messages.
+- **Events** are stored with an increasing id and streamed over SSE; a client reconnecting with `Last-Event-ID` misses nothing.
+- **Operations:** structured logs with a request id (`X-Request-ID`), `/health` that checks the database (`503` on failure), a concurrency cap on LLM calls, rate-limit aware retries for Semantic Scholar and arXiv.
 
 ## Getting started
 
-### Prerequisites
-
-- Python **3.11+**
-- [`uv`](https://github.com/astral-sh/uv) for backend dependency management
-- Node **24** (see `frontend/.node-version`) and **pnpm** for the frontend
-- API keys:
-  - Semantic Scholar
-  - Firecrawl
-  - Hugging Face token (`HF_TOKEN`)
-  - (optional) LangSmith
-
-### Clone the repo
+Prerequisites: Python 3.11+, [`uv`](https://github.com/astral-sh/uv), Node 24 (see `frontend/.node-version`) with pnpm, and API keys for Semantic Scholar, Firecrawl and Hugging Face.
 
 ```bash
 git clone https://github.com/garg-tejas/arxiv-scout
 cd arxiv-scout
-```
 
-### Backend
-
-```bash
+# backend
 cd backend
-
-# Create a local env file
-cp .env.example .env
-# Fill in your API keys and any overrides
-
-# Install dependencies into a virtualenv
+cp .env.example .env        # add your keys
 uv sync
+uv run uvicorn app.main:app --reload    # http://127.0.0.1:8000
 
-# Run the API
-uv run uvicorn app.main:app --reload
-```
-
-The backend starts on `http://127.0.0.1:8000` by default.
-
-Useful endpoints:
-
-- `POST /sessions` – create a new session
-- `GET /sessions/{id}` – fetch the current `SessionSnapshot`
-- `GET /sessions/{id}/stream` – SSE stream of session events
-- `POST /sessions/{id}/topic` – start topic interpretation
-- `POST /sessions/{id}/analysis/start` – start analysis
-- `POST /sessions/{id}/survey/start` – start survey
-- `POST /sessions/{id}/survey/revise` – targeted section revisions
-- `POST /sessions/{id}/survey/approve` – approve the final survey
-
-### Frontend
-
-```bash
-cd ../frontend
+# frontend (second terminal)
+cd frontend
 pnpm install
 pnpm run dev
 ```
 
-By default the frontend talks to the backend on `http://127.0.0.1:8000`.
+The backend warns at startup about missing keys; the steps that need them fail until they are set. Settings use the `ARXIV_SCOUT_` prefix and are listed in `backend/.env.example` (database path, models, retry and rate limits, LLM concurrency, log level, optional LangSmith tracing).
 
----
+A `backend/Dockerfile` builds a runnable image (`docker build -t arxiv-scout-backend backend`); it keeps the database in the `/data` volume.
 
-## Environment and configuration
+### API
 
-Backend configuration lives in `backend/app/config.py` and is loaded via environment variables with the `ARXIV_SCOUT_` prefix.
+| Method and path | Purpose |
+| --- | --- |
+| `POST /sessions` | Create a session |
+| `GET /sessions/{id}` | Current snapshot |
+| `GET /sessions/{id}/stream` | SSE event stream |
+| `POST /sessions/{id}/topic` | Interpret a topic |
+| `POST /sessions/{id}/discovery/confirm` | Confirm the topic, fetch and curate |
+| `PUT /sessions/{id}/discovery/approved-papers` | Replace the approved set |
+| `POST /sessions/{id}/discovery/nudge` | Steer discovery |
+| `POST /sessions/{id}/analysis/start` | Analyze approved papers |
+| `POST /sessions/{id}/survey/start` | Ask for a brief, or generate the survey |
+| `POST /sessions/{id}/survey/revise` | Revise sections |
+| `POST /sessions/{id}/survey/approve` | Approve the survey |
+| `GET /sessions/{id}/survey.md` | Download the Markdown |
+| `GET /health` | Liveness and database check |
 
-There is a reference file at `backend/.env.example`:
-
-```bash
-cp backend/.env.example backend/.env
-```
-
-Some of the important settings:
-
-```bash
-# Core
-ARXIV_SCOUT_DATABASE_PATH=backend/data/arxiv_scout.db
-
-# External APIs
-ARXIV_SCOUT_SEMANTIC_SCHOLAR_API_KEY=...
-ARXIV_SCOUT_FIRECRAWL_API_KEY=...
-ARXIV_SCOUT_HF_API_KEY=...
-
-# Hugging Face router models
-# model values MUST include provider suffix: model:provider
-ARXIV_SCOUT_HF_PRIMARY_MODEL=openai/gpt-oss-120b:novita
-ARXIV_SCOUT_HF_SECONDARY_MODEL=Qwen/Qwen3.5-9B:together
-
-# LLM behaviour
-ARXIV_SCOUT_LLM_TIMEOUT_SECONDS=45.0
-ARXIV_SCOUT_LLM_MAX_RETRIES=2
-
-# Optional LangSmith tracing
-ARXIV_SCOUT_LANGSMITH_TRACING=false
-ARXIV_SCOUT_LANGSMITH_API_KEY=...
-ARXIV_SCOUT_LANGSMITH_PROJECT=arxiv-literature-scout
-```
-
-When `ARXIV_SCOUT_LANGSMITH_TRACING=true` and `ARXIV_SCOUT_LANGSMITH_API_KEY` are set, the backend also configures the usual `LANGCHAIN_*` variables so LangGraph runs (and underlying provider calls) are sent to LangSmith.
-
----
-
-## How a session flows (end‑to‑end)
-
-1. **Create** – `POST /sessions` creates a new session with an idle snapshot.
-2. **Interpret** – `POST /sessions/{id}/topic` runs the discovery graph up to the topic confirmation interrupt.
-3. **Curate** – `POST /sessions/{id}/discovery/confirm` runs shortlist fetch + curation; you can then update approvals or nudge discovery.
-4. **Analyze** – `POST /sessions/{id}/analysis/start` launches the analysis graph for the chosen papers.
-5. **Survey** – `POST /sessions/{id}/survey/start` either:
-   - asks you for a brief; or
-   - synthesizes one and runs the survey graph.
-6. **Revise / approve** – use `/survey/revise` and `/survey/approve` to iterate and finalize.
-7. **Download** – `GET /sessions/{id}/survey.md` returns the final survey as Markdown.
-
-Sessions live in SQLite and are kept for 7 days after the last update.
-
----
+Sessions are kept for 7 days after their last update.
 
 ## Limitations
 
-- Analysis is capped at 8 papers per run. You can approve more during discovery; you just pick which 8 to analyze at a time.
-- Firecrawl can struggle on very math‑heavy PDFs. In those cases, the system falls back to abstract‑level analysis and marks that clearly in the output.
-- Citation graph quality depends on Semantic Scholar coverage. Some fields and older papers have sparser edges.
-- Survey quality depends on both the underlying papers and your brief. The system does not invent references, but phrasing and framing still come from the model.
-- Export is Markdown‑only right now (no PDF renderer baked in).
+This is a single-user tool, not a hosted service.
 
----
-
-## Project structure
-
-```text
-backend/
-  app/          # FastAPI app, config, routes
-  graph/        # LangGraph graphs (discovery, analysis, survey, checkpointing)
-  models/       # Pydantic models and enums
-  integrations/ # Semantic Scholar, arXiv, Firecrawl, and Hugging Face LLM adapters
-  persistence/  # SQLite database manager and session store
-  services/     # Session, discovery, analysis, citation, survey, streaming
-
-frontend/
-  src/          # React app, API/SSE client, discovery/analysis/survey views
-```
-
-## Analysis input coverage
-
-Paper analysis now records server-derived source kind, normalized/provided character counts, a truncation flag, and SHA-256 hashes of the fetched/fallback source and exact supplied excerpt. The UI distinguishes fetched text from title/abstract input and shows how much text actually reached analysis. Historical analyses without this metadata remain explicitly unverified rather than reconstructed from a current fetch.
-
-The full_text quality enum is retained for compatibility but means the fetched content passed an existing heuristic, not that every section reached the model. Inputs are capped at 18,000 normalized characters. Hashes do not preserve the source; an immutable snapshot and quote-level claim validation remain future work. Coverage is not a claim of extraction accuracy or citation correctness. No external fetch or model call was run to validate this change.
+- **No authentication, rate limiting or spend limits.** Anyone who can reach the API can start LLM and scraping work with your keys. Run it locally or behind your own access control.
+- **Long steps are synchronous requests.** Discovery, analysis and survey generation hold the HTTP request open until they finish (typically tens of seconds to a few minutes); progress is visible over SSE. A restart during a step marks the session `error` and the step must be retried.
+- **One process.** Session locks and SSE fan-out live in memory, and storage is a single SQLite file.
+- Analysis is capped at 8 papers per run (approve more, then pick which to analyze).
+- Firecrawl can struggle on math-heavy pages; analysis then falls back to the abstract and says so.
+- Citation graph quality depends on Semantic Scholar coverage, and `extends` edges are heuristic, not a judgement of the papers.
+- Survey wording comes from the model; the reference list comes from your papers, not the model. Export is Markdown only.
 
 ## Checks
 
-CI runs these on every pull request. The tests use fake LLM and fetch clients, so no API keys are needed.
+CI runs these on every push and pull request. The tests use fakes for the LLM, Semantic Scholar, arXiv and Firecrawl, so no API keys are needed.
 
 ```bash
 cd backend
 uv run ruff check .
-uv run python -m unittest discover -s tests
+uv run ruff format --check .
+uv run mypy app graph integrations models persistence services workflows
+uv run python -m unittest discover -s tests -t .
 
 cd ../frontend
 pnpm build
 ```
+
+The main test drives the real FastAPI app, workflows, graphs and SQLite store from topic to approved survey over HTTP, and also covers double submits, failure recovery, crash recovery, partial analysis failure, the citation rules, the arXiv feed parser and the retry helper.
