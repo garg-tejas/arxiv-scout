@@ -32,7 +32,6 @@ packages = [
 
 [dependency-groups]
 dev = [
-    "cairosvg>=2.9.0",
     "mypy>=1.13.0",
     "ruff>=0.15.5",
 ]
