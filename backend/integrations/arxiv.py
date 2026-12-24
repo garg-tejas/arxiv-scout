@@ -10,7 +10,8 @@ import httpx
 from integrations.http_retry import MinimumIntervalGate, get_with_rate_limit_retries
 
 ATOM_NAMESPACE = {"atom": "http://www.w3.org/2005/Atom"}
-MAX_IDS_PER_REQUEST = 25
+# Holds every candidate of a default discovery run (8 queries, 10 results each).
+MAX_IDS_PER_REQUEST = 100
 _VERSION_SUFFIX = re.compile(r"v\d+$")
 
 

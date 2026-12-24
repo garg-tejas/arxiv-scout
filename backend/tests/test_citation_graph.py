@@ -162,7 +162,20 @@ class InferredExtensionTests(unittest.TestCase):
         )
         self.assertIn("Title a cites Title b", graph.narrative_summary)
         self.assertNotIn("builds on", graph.narrative_summary)
+        self.assertIn("famous", graph.narrative_summary)
         self.assertNotIn("multiple", graph.narrative_summary)
+
+    def test_summary_names_the_papers_that_connect_several_seeds(self):
+        graph = assemble_graph(
+            [paper("a", 2022), paper("b", 2022)],
+            [analysis("a"), analysis("b")],
+            {
+                "a": {"references": [ref("famous", citations=900), ref("shared")]},
+                "b": {"references": [ref("shared")]},
+            },
+        )
+        self.assertIn("connect multiple approved papers", graph.narrative_summary)
+        self.assertNotIn("famous", graph.narrative_summary)
 
     def test_missing_context_for_a_seed_still_builds_a_graph(self):
         graph = assemble_graph(
