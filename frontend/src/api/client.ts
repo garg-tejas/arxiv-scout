@@ -82,6 +82,7 @@ export interface MethodExtractionRow {
 export interface PaperAnalysis {
   source_coverage?: {
     source_kind: "fetched_text" | "title_abstract";
+    selection?: "complete" | "section_budget" | "head" | null;
     source_characters: number;
     provided_characters: number;
     truncated: boolean;
@@ -97,6 +98,9 @@ export interface PaperAnalysis {
   benchmarks: string[];
   limitations: string[];
   explicit_citations: string[];
+  evidence?: { supports: string; quote: string }[];
+  rejected_quotes?: number;
+  ungrounded_terms?: string[];
 }
 
 export interface MethodComparisonRow {
@@ -174,6 +178,7 @@ export interface SurveySection {
   paper_ids: string[];
   revision_count: number;
   accepted: boolean;
+  open_issues?: string[];
 }
 
 export interface SurveyDocument {

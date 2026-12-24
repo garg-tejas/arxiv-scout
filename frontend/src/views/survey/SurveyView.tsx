@@ -41,11 +41,11 @@ export function SurveyView({
     setComparisons((snapshot.survey_brief?.comparisons ?? []).join(", "));
   }, [snapshot.survey_brief]);
 
-  const canStartSurvey =
-    snapshot.allowed_actions.includes("start_survey") ||
+  const canOpenBrief = snapshot.allowed_actions.includes("start_survey");
+  const canGenerate =
+    canOpenBrief ||
     snapshot.allowed_actions.includes("submit_survey_brief") ||
-    snapshot.allowed_actions.includes("skip_survey_brief") ||
-    snapshot.current_checkpoint === "survey_brief";
+    snapshot.allowed_actions.includes("skip_survey_brief");
   const canReviseSurvey = snapshot.allowed_actions.includes("revise_survey_sections");
   const canApproveSurvey = snapshot.allowed_actions.includes("approve_final_survey");
   const canDownloadSurvey =
@@ -139,13 +139,13 @@ export function SurveyView({
           disabled={busy}
         />
         <div className="action-row">
-          <button className="primary-button" type="button" onClick={handleOpenBriefCheckpoint} disabled={busy || !canStartSurvey}>
+          <button className="primary-button" type="button" onClick={handleOpenBriefCheckpoint} disabled={busy || !canOpenBrief}>
             Open Brief Checkpoint
           </button>
-          <button className="primary-button" type="button" onClick={handleGenerateWithBrief} disabled={busy || !canStartSurvey}>
+          <button className="primary-button" type="button" onClick={handleGenerateWithBrief} disabled={busy || !canGenerate}>
             Generate With Brief
           </button>
-          <button className="secondary-button" type="button" onClick={handleSkipBrief} disabled={busy || !canStartSurvey}>
+          <button className="secondary-button" type="button" onClick={handleSkipBrief} disabled={busy || !canGenerate}>
             Skip Brief
           </button>
         </div>
@@ -204,11 +204,21 @@ export function SurveyView({
                   <div>
                     <h4>{section.title}</h4>
                     <p className="paper-meta">
-                      revision {section.revision_count} &nbsp;·&nbsp; {section.accepted ? "accepted" : "draft"}
+                      revision {section.revision_count} &nbsp;·&nbsp; {section.accepted ? "passed review" : "needs attention"}
                     </p>
                   </div>
                   <span className="helper-copy">{section.paper_ids.length} paper(s)</span>
                 </div>
+                {section.open_issues?.length ? (
+                  <details className="source-citations" open>
+                    <summary>Open review issues / {section.open_issues.length}</summary>
+                    <ul>
+                      {section.open_issues.map((issue, index) => (
+                        <li key={index}>{issue}</li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
                 <pre className="markdown-preview markdown-preview-section">{section.content_markdown}</pre>
                 <label className="field-label" htmlFor={`revision-${section.section_id}`}>
                   Revision note
