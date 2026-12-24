@@ -112,7 +112,8 @@ def _kind(title: str, inherited: str | None) -> str:
     if inherited == "skipped" or _SKIPPED.search(title):
         return "skipped"
     for kind, pattern in _KINDS:
-        if pattern.search(title):
+        # "Limitations of prior work" under background is not the paper's own.
+        if pattern.search(title) and not (kind == "closing" and inherited == "method"):
             return kind
     return inherited or "method"
 

@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import unittest
 
-from services.analysis_source import prepare_analysis_source
+from services.analysis_source import prepare_analysis_source, split_sections
 
 
 class SourceCoverageTests(unittest.TestCase):
@@ -61,6 +61,16 @@ class SourceCoverageTests(unittest.TestCase):
         text, coverage = prepare_analysis_source(self.PAPER, "fetched_text", 100_000)
         self.assertEqual(coverage["selection"], "complete")
         self.assertIn("Someone (2020)", text)
+
+    def test_limitations_of_earlier_work_do_not_use_the_closing_budget(self):
+        sections = split_sections(
+            "# T\n## 1 Related Work\n### 1.1 Limitations of Prior Work\nx\n"
+            "## 2 Results\n### 2.1 Discussion\ny\n## 3 Limitations\nz"
+        )
+        self.assertEqual(
+            [s.kind for s in sections],
+            ["opening", "method", "method", "results", "closing", "closing"],
+        )
 
     def test_text_without_headings_falls_back_to_its_start(self):
         _, coverage = prepare_analysis_source("word " * 9000, "fetched_text")
