@@ -45,6 +45,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "C4", "PIE", "RUF", "ASYNC", "T20"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
+"evals/*.py" = ["T201"]
 "scripts/check_models.py" = ["T201"]
 "scripts/show_graphs.py" = ["T201"]
 "scripts/llm_smoke.py" = ["T201"]

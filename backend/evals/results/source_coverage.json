@@ -1,0 +1,36 @@
+{
+  "papers_listed": 30,
+  "limit_characters": 18000,
+  "papers_with_html": 28,
+  "papers_over_limit": 28,
+  "by_section_kind": {
+    "opening": {
+      "papers": 28,
+      "head_mean_share": 0.998,
+      "budget_mean_share": 0.619,
+      "head_papers_with_any": 28,
+      "budget_papers_with_any": 28
+    },
+    "method": {
+      "papers": 28,
+      "head_mean_share": 0.665,
+      "budget_mean_share": 0.519,
+      "head_papers_with_any": 27,
+      "budget_papers_with_any": 28
+    },
+    "results": {
+      "papers": 28,
+      "head_mean_share": 0.186,
+      "budget_mean_share": 0.518,
+      "head_papers_with_any": 11,
+      "budget_papers_with_any": 28
+    },
+    "closing": {
+      "papers": 25,
+      "head_mean_share": 0.059,
+      "budget_mean_share": 0.946,
+      "head_papers_with_any": 3,
+      "budget_papers_with_any": 25
+    }
+  }
+}

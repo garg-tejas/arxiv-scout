@@ -38,6 +38,7 @@ class Container:
     streams: StreamService
     context: SessionContext
     sessions: SessionService
+    discovery: DiscoveryService
     semantic_scholar: SemanticScholarClient
     arxiv: ArxivClient
     firecrawl: FirecrawlClient
@@ -168,6 +169,7 @@ def assemble(
         streams=streams,
         context=context,
         sessions=sessions,
+        discovery=discovery_service,
         semantic_scholar=semantic_scholar,
         arxiv=arxiv,
         firecrawl=firecrawl,

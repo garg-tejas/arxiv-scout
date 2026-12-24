@@ -26,3 +26,4 @@ frontend/*.tsbuildinfo
 *.md
 !README.md
 !.env.example
+backend/evals/.cache/
