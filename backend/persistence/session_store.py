@@ -122,7 +122,9 @@ class SessionStore:
             """
             SELECT session_id, snapshot_json
             FROM sessions
-            WHERE json_extract(snapshot_json, '$.status') = 'running'
+            WHERE CASE WHEN json_valid(snapshot_json)
+                THEN json_extract(snapshot_json, '$.status') = 'running'
+                ELSE 0 END
             """
         )
         snapshots = (_parse(row) for row in await cursor.fetchall())

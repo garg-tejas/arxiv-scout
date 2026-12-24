@@ -372,6 +372,7 @@ class StoredSessionTests(SessionFlowCase):
         await self._insert(
             "old", '{"session_id": "old", "status": "running", "topic": 1}'
         )
+        await self._insert("cut", '{"session_id": "cut", "sta')
         self.assertEqual(await self.h.container.context.recover_interrupted(), 0)
         self.assertEqual((await self.h.client.get("/sessions/old")).status_code, 404)
 
