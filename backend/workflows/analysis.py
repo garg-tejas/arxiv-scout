@@ -145,7 +145,8 @@ class AnalysisWorkflow:
             snapshot,
             phase=PhaseType.ANALYSIS,
             status=SessionStatus.IDLE,
-            actions=[AllowedAction.START_SURVEY],
+            # Analyzing again retries failed papers or tries another selection.
+            actions=[AllowedAction.START_SURVEY, AllowedAction.START_ANALYSIS],
         )
 
     async def _publish(self, snapshot: SessionSnapshot, result) -> None:

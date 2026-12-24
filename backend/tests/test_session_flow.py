@@ -75,7 +75,7 @@ class FullSessionTests(SessionFlowCase):
         analysis = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
         body = analysis.json()
         self.assertEqual(body["status"], "idle")
-        self.assertEqual(body["allowed_actions"], ["start_survey"])
+        self.assertEqual(body["allowed_actions"], ["start_survey", "start_analysis"])
         self.assertEqual(
             [a["paper_id"] for a in body["paper_analyses"]], SHORTLIST_IDS[:3]
         )
@@ -300,6 +300,20 @@ class PreservedWorkTests(SessionFlowCase):
         self.assertEqual(after["current_phase"], "survey")
         self.assertEqual(after["current_checkpoint"], "survey_review")
         self.assertIsNotNone(after["final_survey_document"])
+
+    async def test_analysis_can_be_repeated_and_a_failed_repeat_keeps_the_first(self):
+        h = self.h
+        sid = await h.to_analysed()
+        first = await h.snapshot(sid)
+        h.llm.fail_schemas = {PaperAnalysis}
+        failed = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(failed.status_code, 502)
+        after = await h.snapshot(sid)
+        for field in ("paper_analyses", "analysis_summary", "allowed_actions"):
+            self.assertEqual(after[field], first[field])
+        h.llm.fail_schemas = set()
+        again = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(again.status_code, 200)
 
     async def test_failed_regeneration_keeps_the_survey_under_review(self):
         h = self.h
