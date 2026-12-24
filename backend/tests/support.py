@@ -227,6 +227,7 @@ class Harness:
             analysis_paper_cap=3,
             discovery_shortlist_size=4,
             log_level="WARNING",
+            log_format="text",
             **self.settings,
         )
         database = DatabaseManager(settings.database_path)

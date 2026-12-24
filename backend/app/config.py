@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -44,6 +45,7 @@ class Settings(BaseSettings):
     # Reverse proxies in front of the app whose X-Forwarded-For entry is trusted.
     trusted_proxies: int = Field(default=0, ge=0)
     log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
     langsmith_tracing: bool = False
     langsmith_api_key: str | None = None
     langsmith_project: str = "arxiv-literature-scout"

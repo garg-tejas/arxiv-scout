@@ -34,7 +34,7 @@ def warn_about_missing_keys(settings: Settings) -> None:
 def create_app(container: Container | None = None) -> FastAPI:
     """Build the app; pass a prebuilt container to run against fakes."""
     settings = container.settings if container else get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_format)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
