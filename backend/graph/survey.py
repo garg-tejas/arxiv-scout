@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
@@ -100,11 +100,9 @@ class SurveyPipeline:
         workflow = StateGraph(SurveyState)
         workflow.add_node("prepare_brief", self._prepare_brief)
         workflow.add_node("cluster_themes", self._cluster_themes)
-        workflow.add_node(
-            "write_section",
-            self._write_section,  # type: ignore[arg-type]
-            input_schema=SectionTask,
-        )
+        # LangGraph's overloads do not accept a node that takes a Send payload.
+        write_section: Any = self._write_section
+        workflow.add_node("write_section", write_section, input_schema=SectionTask)
         workflow.add_node("assemble", self._assemble)
 
         workflow.add_conditional_edges(

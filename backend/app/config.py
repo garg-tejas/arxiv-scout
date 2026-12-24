@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,6 +29,7 @@ class Settings(BaseSettings):
     discovery_results_per_angle: int = 10
     discovery_shortlist_size: int = 12
     analysis_paper_cap: int = 8
+    analysis_source_chars: int = Field(default=18000, gt=0)
     hf_base_url: str = "https://router.huggingface.co/v1"
     hf_api_key: str | None = None
     hf_primary_model: str = "openai/gpt-oss-120b:deepinfra"

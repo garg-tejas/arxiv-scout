@@ -19,6 +19,53 @@ class SourceCoverageTests(unittest.TestCase):
         )
         self.assertNotEqual(coverage["provided_sha256"], coverage["source_sha256"])
 
+    PAPER = "\n".join(
+        [
+            "# An Evaluation of Things",
+            "###### Abstract",
+            "We study things. " * 20,
+            "## 1 Introduction",
+            "Things matter. " * 200,
+            "## 2 Our Approach",
+            "We build a thing. " * 400,
+            "### 2.1 Details",
+            "Details follow. " * 200,
+            "## 3 Experiments",
+            "It scores well. " * 300,
+            "## 4 Limitations",
+            "It fails on long inputs.",
+            "## References",
+            "Someone (2020). " * 500,
+        ]
+    )
+
+    def test_long_paper_keeps_every_kind_of_section_in_order(self):
+        text, coverage = prepare_analysis_source(self.PAPER, "fetched_text", 4000)
+        self.assertLessEqual(len(text), 4000)
+        self.assertEqual(coverage["selection"], "section_budget")
+        self.assertTrue(coverage["truncated"])
+        expected = [
+            "Abstract",
+            "1 Introduction",
+            "2 Our Approach",
+            "2.1 Details",
+            "3 Experiments",
+            "It fails on long inputs.",
+        ]
+        positions = [text.index(part) for part in expected]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("Someone (2020)", text)
+        self.assertGreater(len(text), 3800, "the budget is used, not wasted")
+
+    def test_paper_that_fits_is_sent_whole(self):
+        text, coverage = prepare_analysis_source(self.PAPER, "fetched_text", 100_000)
+        self.assertEqual(coverage["selection"], "complete")
+        self.assertIn("Someone (2020)", text)
+
+    def test_text_without_headings_falls_back_to_its_start(self):
+        _, coverage = prepare_analysis_source("word " * 9000, "fetched_text")
+        self.assertEqual(coverage["selection"], "head")
+
     def test_short_abstract_has_exact_input_coverage(self):
         text, coverage = prepare_analysis_source("Title. Abstract.", "title_abstract")
         self.assertEqual(text, "Title. Abstract.")

@@ -7,6 +7,8 @@ from models.enums import AnalysisQuality
 
 class SourceCoverage(BaseModel):
     source_kind: str
+    # How the excerpt was chosen: complete, section_budget or head.
+    selection: str | None = None
     source_characters: int = Field(ge=0)
     provided_characters: int = Field(ge=0)
     truncated: bool

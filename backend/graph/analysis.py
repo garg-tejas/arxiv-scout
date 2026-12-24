@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import operator
 from dataclasses import dataclass
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
@@ -80,11 +80,9 @@ class AnalysisPipeline:
 
     def _build(self):
         workflow = StateGraph(AnalysisState)
-        workflow.add_node(
-            "analyze_paper",
-            self._analyze_paper,  # type: ignore[arg-type]
-            input_schema=PaperTask,
-        )
+        # LangGraph's overloads do not accept a node that takes a Send payload.
+        analyze_paper: Any = self._analyze_paper
+        workflow.add_node("analyze_paper", analyze_paper, input_schema=PaperTask)
         workflow.add_node("build_citation_graph", self._build_citation_graph)
         workflow.add_node("build_comparison_table", self._build_comparison_table)
 

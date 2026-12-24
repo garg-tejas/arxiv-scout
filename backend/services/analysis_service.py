@@ -37,9 +37,11 @@ class AnalysisService:
         *,
         firecrawl_client: FirecrawlClient,
         llm_router: LLMRouter,
+        source_chars: int = 18000,
     ) -> None:
         self.firecrawl_client = firecrawl_client
         self.llm_router = llm_router
+        self.source_chars = source_chars
 
     async def analyze_paper(self, paper: CuratedPaper) -> PaperAnalysis:
         full_text = None
@@ -57,6 +59,7 @@ class AnalysisService:
             "fetched_text"
             if quality == AnalysisQuality.FULL_TEXT
             else "title_abstract",
+            limit=self.source_chars,
         )
 
         paper_metadata_json = json.dumps(self._build_paper_metadata(paper), indent=2)

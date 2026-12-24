@@ -122,7 +122,11 @@ def assemble(
         shortlist_size=settings.discovery_shortlist_size,
     )
     analysis_pipeline = AnalysisPipeline(
-        analysis_service=AnalysisService(firecrawl_client=firecrawl, llm_router=llm),
+        analysis_service=AnalysisService(
+            firecrawl_client=firecrawl,
+            llm_router=llm,
+            source_chars=settings.analysis_source_chars,
+        ),
         citation_graph_service=CitationGraphService(
             semantic_scholar_client=semantic_scholar
         ),
