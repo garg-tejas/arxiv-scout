@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
+
+import aiosqlite
+from pydantic import ValidationError
 
 from models.events import StreamEvent
 from models.session import SessionSnapshot
 from persistence.database import DatabaseManager
+
+logger = logging.getLogger(__name__)
 
 
 class SessionStore:
@@ -36,13 +42,11 @@ class SessionStore:
 
     async def get_session_snapshot(self, session_id: str) -> SessionSnapshot | None:
         cursor = await self.database.connection.execute(
-            "SELECT snapshot_json FROM sessions WHERE session_id = ?",
+            "SELECT session_id, snapshot_json FROM sessions WHERE session_id = ?",
             (session_id,),
         )
         row = await cursor.fetchone()
-        if row is None:
-            return None
-        return SessionSnapshot.model_validate_json(row["snapshot_json"])
+        return None if row is None else _parse(row)
 
     async def update_session_snapshot(
         self,
@@ -113,12 +117,16 @@ class SessionStore:
             events.append(StreamEvent.model_validate(payload))
         return events
 
-    async def list_snapshots(self) -> list[SessionSnapshot]:
+    async def list_running(self) -> list[SessionSnapshot]:
         cursor = await self.database.connection.execute(
-            "SELECT snapshot_json FROM sessions"
+            """
+            SELECT session_id, snapshot_json
+            FROM sessions
+            WHERE json_extract(snapshot_json, '$.status') = 'running'
+            """
         )
-        rows = await cursor.fetchall()
-        return [SessionSnapshot.model_validate_json(r["snapshot_json"]) for r in rows]
+        snapshots = (_parse(row) for row in await cursor.fetchall())
+        return [snapshot for snapshot in snapshots if snapshot is not None]
 
     async def ping(self) -> None:
         await self.database.connection.execute("SELECT 1")
@@ -130,3 +138,12 @@ class SessionStore:
         )
         await self.database.connection.commit()
         return cursor.rowcount or 0
+
+
+def _parse(row: aiosqlite.Row) -> SessionSnapshot | None:
+    """A snapshot written by an incompatible version reads as missing, not a crash."""
+    try:
+        return SessionSnapshot.model_validate_json(row["snapshot_json"])
+    except ValidationError:
+        logger.warning("Session %s cannot be read; ignoring it", row["session_id"])
+        return None

@@ -45,14 +45,6 @@ def _require_analysis(snapshot: SessionSnapshot) -> None:
         )
 
 
-def _require_review(snapshot: SessionSnapshot) -> None:
-    if (
-        snapshot.current_checkpoint != CheckpointType.SURVEY_REVIEW
-        or snapshot.final_survey_document is None
-    ):
-        raise SessionTransitionError("Session is not waiting at final survey review.")
-
-
 class SurveyWorkflow:
     def __init__(
         self,
@@ -74,8 +66,8 @@ class SurveyWorkflow:
         snapshot = await self._ctx.claim(
             session_id,
             PhaseType.SURVEY,
+            actions=(AllowedAction.START_SURVEY, *transitions.SURVEY_BRIEF_ACTIONS),
             validate=_require_analysis,
-            prepare=transitions.reset_survey,
             pending=transitions.SURVEY_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -85,6 +77,7 @@ class SurveyWorkflow:
             result = await self._pipeline.generate(
                 session_id, survey_inputs(snapshot), brief
             )
+            transitions.reset_survey(snapshot)
             await self._publish_result(snapshot, result)
         await self._announce_review(snapshot)
         return snapshot
@@ -98,7 +91,6 @@ class SurveyWorkflow:
             raise SessionTransitionError(str(exc)) from exc
 
         def validate(snapshot: SessionSnapshot) -> None:
-            _require_review(snapshot)
             known = {s.section_id for s in snapshot.survey_sections}
             unknown = sorted(set(feedback) - known)
             if unknown:
@@ -111,6 +103,7 @@ class SurveyWorkflow:
         snapshot = await self._ctx.claim(
             session_id,
             PhaseType.SURVEY,
+            actions=[AllowedAction.REVISE_SURVEY_SECTIONS],
             validate=validate,
             pending=(ArtifactType.SURVEY_SECTION, ArtifactType.FINAL_SURVEY_MARKDOWN),
         )
@@ -138,15 +131,7 @@ class SurveyWorkflow:
 
     async def approve(self, session_id: str) -> SessionSnapshot:
         async with self._ctx.locked(session_id) as snapshot:
-            if snapshot.status == SessionStatus.RUNNING:
-                raise SessionTransitionError("Session is already running a step.")
-            if (
-                snapshot.final_survey_document is None
-                or snapshot.current_checkpoint != CheckpointType.SURVEY_REVIEW
-            ):
-                raise SessionTransitionError(
-                    "Session is not waiting for final survey approval."
-                )
+            transitions.require_action(snapshot, AllowedAction.APPROVE_FINAL_SURVEY)
             transitions.settle(
                 snapshot,
                 phase=PhaseType.SURVEY,
@@ -170,8 +155,7 @@ class SurveyWorkflow:
 
     async def _ask_for_brief(self, session_id: str) -> SessionSnapshot:
         async with self._ctx.locked(session_id) as snapshot:
-            if snapshot.status == SessionStatus.RUNNING:
-                raise SessionTransitionError("Session is already running a step.")
+            transitions.require_action(snapshot, AllowedAction.START_SURVEY)
             _require_analysis(snapshot)
             transitions.wait_for_input(
                 snapshot,

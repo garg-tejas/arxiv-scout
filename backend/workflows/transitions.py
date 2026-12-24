@@ -16,6 +16,7 @@ from models.enums import (
 )
 from models.session import PendingInterrupt, ResumePoint, SessionSnapshot
 from models.survey import SurveySummary
+from workflows.errors import SessionTransitionError
 
 DISCOVERY_ARTIFACTS = (
     ArtifactType.SEARCH_INTERPRETATION,
@@ -61,6 +62,8 @@ SURVEY_BRIEF_ACTIONS = (
     AllowedAction.SKIP_SURVEY_BRIEF,
 )
 SURVEY_REVIEW_ACTIONS = (
+    # Regenerating from a new brief replaces the survey under review.
+    *SURVEY_BRIEF_ACTIONS,
     AllowedAction.REVISE_SURVEY_SECTIONS,
     AllowedAction.APPROVE_FINAL_SURVEY,
 )
@@ -83,9 +86,11 @@ def begin(
 ) -> None:
     """Mark an operation as running, remembering where to return if it fails."""
     snapshot.resume_point = ResumePoint(
+        phase=snapshot.current_phase,
         checkpoint=snapshot.current_checkpoint,
         pending_interrupt=snapshot.pending_interrupt,
         allowed_actions=list(snapshot.allowed_actions),
+        artifact_status=dict(snapshot.artifact_status),
     )
     snapshot.status = SessionStatus.RUNNING
     snapshot.current_phase = phase
@@ -93,6 +98,17 @@ def begin(
     snapshot.pending_interrupt = None
     snapshot.allowed_actions = []
     set_artifacts(snapshot, pending, ArtifactStatusValue.PENDING)
+
+
+def require_action(snapshot: SessionSnapshot, *actions: AllowedAction) -> None:
+    """Reject a request unless the session currently offers one of the actions."""
+    if snapshot.status == SessionStatus.RUNNING:
+        raise SessionTransitionError("Session is already running a step.")
+    if not any(action in snapshot.allowed_actions for action in actions):
+        offered = ", ".join(snapshot.allowed_actions) or "none"
+        raise SessionTransitionError(
+            f"Not allowed now: {actions[0].value}. Available actions: {offered}."
+        )
 
 
 def wait_for_input(
@@ -146,9 +162,18 @@ def fail(snapshot: SessionSnapshot) -> None:
         snapshot.current_checkpoint = CheckpointType.NONE
         snapshot.pending_interrupt = None
         snapshot.allowed_actions = [AllowedAction.START_SURVEY]
-    for artifact in ARTIFACTS_BY_PHASE.get(snapshot.current_phase, ()):
-        if snapshot.artifact_status.get(artifact.value) == ArtifactStatusValue.PENDING:
-            snapshot.artifact_status[artifact.value] = ArtifactStatusValue.FAILED
+    # Steps replace results only when they succeed, so what was ready still is.
+    failed = {a.value for a in ARTIFACTS_BY_PHASE.get(snapshot.current_phase, ())}
+    for name, status in snapshot.artifact_status.items():
+        if status != ArtifactStatusValue.PENDING:
+            continue
+        if resume.artifact_status.get(name) == ArtifactStatusValue.READY:
+            snapshot.artifact_status[name] = ArtifactStatusValue.READY
+        elif name in failed:
+            snapshot.artifact_status[name] = ArtifactStatusValue.FAILED
+    # A failed new topic leaves a later phase's work in place, so stay on it.
+    if snapshot.current_phase == PhaseType.DISCOVERY and resume.phase != PhaseType.NONE:
+        snapshot.current_phase = resume.phase
 
 
 def reset_survey(snapshot: SessionSnapshot) -> None:

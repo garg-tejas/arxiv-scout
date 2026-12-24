@@ -10,6 +10,7 @@ from typing import Any
 
 from models.clock import utc_now
 from models.enums import (
+    AllowedAction,
     ArtifactType,
     CheckpointType,
     PhaseType,
@@ -72,11 +73,14 @@ class SessionContext:
         session_id: str,
         phase: PhaseType,
         *,
+        actions: Iterable[AllowedAction] = (),
         validate: Callable[[SessionSnapshot], None] | None = None,
-        prepare: Callable[[SessionSnapshot], None] | None = None,
         pending: Iterable[ArtifactType] = (),
     ) -> SessionSnapshot:
         """Atomically check the session can run, then mark it RUNNING.
+
+        `actions` are the offered actions this step answers; none means it can start
+        from any idle state. Existing results stay until the step succeeds.
 
         A second request arriving while a step is running fails here instead of
         starting a duplicate run.
@@ -84,10 +88,11 @@ class SessionContext:
         async with self.locked(session_id) as snapshot:
             if snapshot.status == SessionStatus.RUNNING:
                 raise SessionTransitionError("Session is already running a step.")
+            required = tuple(actions)
+            if required:
+                transitions.require_action(snapshot, *required)
             if validate is not None:
                 validate(snapshot)
-            if prepare is not None:
-                prepare(snapshot)
             transitions.begin(snapshot, phase, pending=pending)
             await self.persist(snapshot)
             return snapshot
@@ -151,9 +156,7 @@ class SessionContext:
     async def recover_interrupted(self) -> int:
         """Mark sessions left RUNNING by a previous process as failed."""
         recovered = 0
-        for snapshot in await self.store.list_snapshots():
-            if snapshot.status != SessionStatus.RUNNING:
-                continue
+        for snapshot in await self.store.list_running():
             await self._record_failure(snapshot, RESTART_MESSAGE)
             recovered += 1
         return recovered

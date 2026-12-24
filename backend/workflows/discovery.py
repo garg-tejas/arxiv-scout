@@ -7,7 +7,6 @@ from models.enums import (
     ArtifactType,
     CheckpointType,
     PhaseType,
-    SessionStatus,
     StreamEventType,
 )
 from models.papers import CuratedPaper, MethodExtractionRow
@@ -29,14 +28,9 @@ SHORTLIST_ARTIFACTS = (
 )
 
 
-def _require_checkpoint(checkpoint: CheckpointType, label: str):
-    def check(snapshot: SessionSnapshot) -> None:
-        if snapshot.current_checkpoint != checkpoint:
-            raise SessionTransitionError(f"Session is not waiting at {label}.")
-        if snapshot.search_interpretation is None:
-            raise SessionTransitionError("Session has no interpreted topic.")
-
-    return check
+def _require_interpretation(snapshot: SessionSnapshot) -> None:
+    if snapshot.search_interpretation is None:
+        raise SessionTransitionError("Session has no interpreted topic.")
 
 
 class DiscoveryWorkflow:
@@ -55,7 +49,6 @@ class DiscoveryWorkflow:
             session_id,
             PhaseType.DISCOVERY,
             validate=validate,
-            prepare=lambda s: transitions.reset_discovery(s, normalized),
             pending=ALL_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -68,6 +61,7 @@ class DiscoveryWorkflow:
             snapshot, message="Discovery topic interpretation failed."
         ):
             interpretation = await self._service.interpret_topic(normalized)
+            transitions.reset_discovery(snapshot, normalized)
             snapshot.search_interpretation = interpretation
             transitions.set_artifacts(
                 snapshot,
@@ -97,9 +91,8 @@ class DiscoveryWorkflow:
         snapshot = await self._ctx.claim(
             session_id,
             PhaseType.DISCOVERY,
-            validate=_require_checkpoint(
-                CheckpointType.TOPIC_CONFIRMATION, "topic confirmation"
-            ),
+            actions=[AllowedAction.CONFIRM_TOPIC],
+            validate=_require_interpretation,
             pending=SHORTLIST_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -121,15 +114,14 @@ class DiscoveryWorkflow:
         nudge_text = collapse_whitespace(text)
 
         def validate(snapshot: SessionSnapshot) -> None:
-            _require_checkpoint(CheckpointType.SHORTLIST_REVIEW, "shortlist review")(
-                snapshot
-            )
+            _require_interpretation(snapshot)
             if not nudge_text:
                 raise SessionTransitionError("Nudge text cannot be empty.")
 
         snapshot = await self._ctx.claim(
             session_id,
             PhaseType.DISCOVERY,
+            actions=[AllowedAction.NUDGE_DISCOVERY],
             validate=validate,
             pending=SHORTLIST_ARTIFACTS,
         )
@@ -160,12 +152,7 @@ class DiscoveryWorkflow:
         self, session_id: str, paper_ids: list[str]
     ) -> SessionSnapshot:
         async with self._ctx.locked(session_id) as snapshot:
-            if snapshot.status == SessionStatus.RUNNING:
-                raise SessionTransitionError("Session is already running a step.")
-            if snapshot.current_checkpoint != CheckpointType.SHORTLIST_REVIEW:
-                raise SessionTransitionError(
-                    "Session is not waiting at shortlist review."
-                )
+            transitions.require_action(snapshot, AllowedAction.UPDATE_APPROVED_PAPERS)
             pool = {
                 paper.paper_id: paper
                 for paper in (

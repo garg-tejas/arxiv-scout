@@ -18,6 +18,10 @@ from workflows import transitions
 from workflows.context import SessionContext
 from workflows.errors import SessionExecutionError, SessionTransitionError
 
+ANALYSIS_ACTIONS = (
+    AllowedAction.START_ANALYSIS,
+    AllowedAction.SELECT_ANALYSIS_PAPERS,
+)
 PENDING_ARTIFACTS = (*transitions.ANALYSIS_ARTIFACTS, *transitions.SURVEY_ARTIFACTS)
 
 
@@ -48,8 +52,8 @@ class AnalysisWorkflow:
         snapshot = await self._ctx.claim(
             session_id,
             PhaseType.ANALYSIS,
+            actions=ANALYSIS_ACTIONS,
             validate=validate,
-            prepare=lambda s: self._prepare(s, selected),
             pending=PENDING_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -62,7 +66,7 @@ class AnalysisWorkflow:
             result = await self._pipeline.run(session_id, selected)
             if not result.analyses:
                 raise SessionExecutionError("No paper could be analyzed.")
-            self._apply(snapshot, result)
+            self._apply(snapshot, selected, result)
             await self._ctx.persist(snapshot)
         await self._publish(snapshot, result)
         return snapshot
@@ -70,15 +74,13 @@ class AnalysisWorkflow:
     async def _ask_for_selection(self, session_id: str) -> SessionSnapshot | None:
         """Over the cap with no selection: ask the user to pick; otherwise None."""
         async with self._ctx.locked(session_id) as snapshot:
-            if snapshot.status == SessionStatus.RUNNING:
-                raise SessionTransitionError("Session is already running a step.")
+            transitions.require_action(snapshot, *ANALYSIS_ACTIONS)
             if not snapshot.approved_papers:
                 raise SessionTransitionError(
                     "At least one approved paper is required before analysis can start."
                 )
             if len(snapshot.approved_papers) <= self._cap:
                 return None
-            transitions.reset_analysis(snapshot)
             transitions.wait_for_input(
                 snapshot,
                 phase=PhaseType.ANALYSIS,
@@ -116,20 +118,14 @@ class AnalysisWorkflow:
         return [details[pid] for pid in ids]
 
     @staticmethod
-    def _prepare(snapshot: SessionSnapshot, selected: list[CuratedPaper]) -> None:
+    def _apply(snapshot: SessionSnapshot, selected: list[CuratedPaper], result) -> None:
         transitions.reset_analysis(snapshot)
-        snapshot.analysis_summary = AnalysisSummary(
-            selected_paper_ids=[p.paper_id for p in selected]
-        )
-
-    @staticmethod
-    def _apply(snapshot: SessionSnapshot, result) -> None:
         graph = result.citation_graph
         snapshot.paper_analyses = result.analyses
         snapshot.method_comparison_table = result.comparison_table
         snapshot.citation_graph = graph
         snapshot.analysis_summary = AnalysisSummary(
-            selected_paper_ids=snapshot.analysis_summary.selected_paper_ids,
+            selected_paper_ids=[p.paper_id for p in selected],
             completed=True,
             degraded_paper_ids=[
                 a.paper_id

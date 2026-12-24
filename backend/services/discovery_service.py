@@ -101,13 +101,29 @@ class DiscoveryService:
             *(
                 self.semantic_scholar_client.search(q, limit=self.results_per_angle)
                 for q in queries
-            )
+            ),
+            return_exceptions=True,
         )
+        failures = [r for r in results if isinstance(r, BaseException)]
+        for failure in failures:
+            # One failed angle narrows the pool; it does not end discovery.
+            if not isinstance(failure, (httpx.HTTPError, ValueError)):
+                raise failure
+            logger.warning("A search angle failed: %r", failure)
+        if len(failures) == len(results):
+            raise DiscoveryError("Every search failed.") from failures[0]
         by_arxiv_id: dict[str, dict[str, Any]] = {}
-        for raw in (item for result in results for item in result):
+        for raw in (
+            item
+            for result in results
+            if not isinstance(result, BaseException)
+            for item in result
+        ):
             arxiv_id = _extract_arxiv_id(raw)
             if arxiv_id and arxiv_id not in by_arxiv_id:
                 by_arxiv_id[arxiv_id] = raw
+        if not by_arxiv_id:
+            raise DiscoveryError("No arXiv papers matched the search angles.")
         enrichment = await self._resolve_arxiv(list(by_arxiv_id))
         return [
             _to_paper(arxiv_id, raw, enrichment.get(arxiv_id))

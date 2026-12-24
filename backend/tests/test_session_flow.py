@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import httpx
+
 from models.analysis import PaperAnalysis
 from models.discovery import CurationBatchResult
 from models.enums import ReviewVerdict
@@ -16,6 +18,7 @@ from models.survey import (
     SurveySectionDraft,
     ThemeClusterBatch,
 )
+from persistence.cleanup import run_periodic_cleanup
 from tests.support import SHORTLIST_IDS, Harness
 
 
@@ -263,6 +266,145 @@ class FailureAndConcurrencyTests(SessionFlowCase):
         self.assertEqual((await h.client.get("/health")).json(), {"status": "ok"})
         await h.container.database.close()
         self.assertEqual((await h.client.get("/health")).status_code, 503)
+
+
+class PreservedWorkTests(SessionFlowCase):
+    """A step that fails, or is not on offer, must not cost the user earlier work."""
+
+    async def test_failed_new_topic_keeps_the_current_shortlist_usable(self):
+        h = self.h
+        sid = await h.to_shortlist()
+        before = await h.snapshot(sid)
+        h.llm.fail_schemas = {SearchInterpretation}
+        failed = await h.post(f"/sessions/{sid}/topic", {"topic": "another topic"})
+        self.assertEqual(failed.status_code, 502)
+
+        after = await h.snapshot(sid)
+        for field in ("topic", "latest_shortlist", "allowed_actions"):
+            self.assertEqual(after[field], before[field])
+        self.assertEqual(after["artifact_status"], before["artifact_status"])
+
+        h.llm.fail_schemas = set()
+        nudged = await h.post(
+            f"/sessions/{sid}/discovery/nudge", {"text": "efficiency"}
+        )
+        self.assertEqual(nudged.status_code, 200)
+
+    async def test_failed_new_topic_during_survey_review_stays_on_the_survey(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+        h.llm.fail_schemas = {SearchInterpretation}
+        await h.post(f"/sessions/{sid}/topic", {"topic": "another topic"})
+        after = await h.snapshot(sid)
+        self.assertEqual(after["current_phase"], "survey")
+        self.assertEqual(after["current_checkpoint"], "survey_review")
+        self.assertIsNotNone(after["final_survey_document"])
+
+    async def test_failed_regeneration_keeps_the_survey_under_review(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+        h.llm.fail_schemas = {ThemeClusterBatch}
+        failed = await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(
+            (await h.post(f"/sessions/{sid}/survey/approve")).status_code, 200
+        )
+
+    async def test_actions_that_are_not_offered_cannot_replace_an_approved_survey(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await h.post(f"/sessions/{sid}/survey/start", {"skip": True})
+        await h.post(f"/sessions/{sid}/survey/approve")
+        for path, body in (
+            ("analysis/start", {"paper_ids": []}),
+            ("analysis/start", {"paper_ids": ["p0"]}),
+            ("survey/start", {}),
+            ("survey/start", {"skip": True}),
+        ):
+            rejected = await h.post(f"/sessions/{sid}/{path}", body)
+            self.assertEqual(rejected.status_code, 409, path)
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["status"], "completed")
+        self.assertIsNotNone(snapshot["final_survey_document"])
+
+
+class DiscoveryResilienceTests(SessionFlowCase):
+    async def test_one_failed_search_angle_does_not_end_discovery(self):
+        h = self.h
+        search, calls = h.scholar.search, []
+
+        async def flaky(query, *, limit):
+            calls.append(query)
+            if len(calls) == 1:
+                raise httpx.ConnectError("one angle down")
+            return await search(query, limit=limit)
+
+        h.scholar.search = flaky
+        snapshot = await h.snapshot(await h.to_shortlist())
+        self.assertEqual(snapshot["current_checkpoint"], "shortlist_review")
+        self.assertEqual(len(snapshot["latest_shortlist"]), 4)
+
+    async def test_no_candidates_returns_to_the_topic_without_calling_the_curator(self):
+        h = self.h
+
+        async def nothing(query, *, limit):
+            return []
+
+        h.scholar.search = nothing
+        snapshot = await h.snapshot(await h.to_shortlist())
+        self.assertEqual(snapshot["status"], "error")
+        self.assertEqual(snapshot["current_checkpoint"], "topic_confirmation")
+        self.assertNotIn(CurationBatchResult.__name__, h.llm.calls)
+
+
+class StoredSessionTests(SessionFlowCase):
+    async def _insert(self, sid: str, snapshot_json: str, expires_at: str = "2999"):
+        connection = self.h.container.database.connection
+        await connection.execute(
+            "INSERT INTO sessions VALUES (?, ?, '2026', '2026', ?)",
+            (sid, snapshot_json, expires_at),
+        )
+        await connection.commit()
+
+    async def test_an_unreadable_session_is_missing_instead_of_blocking_startup(self):
+        await self._insert(
+            "old", '{"session_id": "old", "status": "running", "topic": 1}'
+        )
+        self.assertEqual(await self.h.container.context.recover_interrupted(), 0)
+        self.assertEqual((await self.h.client.get("/sessions/old")).status_code, 404)
+
+    async def test_expired_sessions_are_removed_while_the_server_runs(self):
+        await self._insert("gone", '{"session_id": "gone"}', expires_at="2000")
+        task = asyncio.create_task(
+            run_periodic_cleanup(self.h.container.store, interval_seconds=0.01)
+        )
+        self.addCleanup(task.cancel)
+        for _ in range(100):
+            if (await self.h.client.get("/sessions/gone")).status_code == 404:
+                return
+            await asyncio.sleep(0.01)
+        self.fail("expired session was not removed")
+
+
+class StreamTests(SessionFlowCase):
+    async def test_reconnecting_replays_missed_events_then_continues_live(self):
+        h = self.h
+        sid = await h.to_shortlist()
+        stored = [e.id for e in await h.container.store.get_events_after(sid, None)]
+        stream = h.container.streams.stream(sid, stored[1])
+        self.addAsyncCleanup(stream.aclose)
+
+        async def next_id() -> int:
+            chunk = await asyncio.wait_for(anext(stream), timeout=2)
+            return int(chunk.decode().split("\n", 1)[0].removeprefix("id: "))
+
+        self.assertEqual([await next_id() for _ in stored[2:]], stored[2:])
+        await h.client.put(
+            f"/sessions/{sid}/discovery/approved-papers", json={"paper_ids": ["p0"]}
+        )
+        self.assertGreater(await next_id(), stored[-1])
 
 
 class SurveyBehaviourTests(SessionFlowCase):

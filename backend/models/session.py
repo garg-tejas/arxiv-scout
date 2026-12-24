@@ -34,9 +34,11 @@ class PendingInterrupt(BaseModel):
 class ResumePoint(BaseModel):
     """Where the session returns to if the running operation fails or is interrupted."""
 
+    phase: PhaseType = PhaseType.NONE
     checkpoint: CheckpointType = CheckpointType.NONE
     pending_interrupt: PendingInterrupt | None = None
     allowed_actions: list[AllowedAction] = Field(default_factory=list)
+    artifact_status: dict[str, ArtifactStatusValue] = Field(default_factory=dict)
 
 
 class SearchInterpretation(BaseModel):

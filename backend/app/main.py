@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,7 +14,7 @@ from app.dependencies import ContainerDep
 from app.errors import register_error_handlers
 from app.logging_setup import RequestIdMiddleware, configure_logging
 from app.routes import sessions
-from persistence.cleanup import cleanup_expired_sessions
+from persistence.cleanup import cleanup_expired_sessions, run_periodic_cleanup
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +23,12 @@ def warn_about_missing_keys(settings: Settings) -> None:
     for name, value in (
         ("ARXIV_SCOUT_HF_API_KEY", settings.hf_api_key),
         ("ARXIV_SCOUT_FIRECRAWL_API_KEY", settings.firecrawl_api_key),
+        ("ARXIV_SCOUT_SEMANTIC_SCHOLAR_API_KEY", settings.semantic_scholar_api_key),
     ):
         if not value:
-            logger.warning("%s is not set; the related step will fail.", name)
+            logger.warning(
+                "%s is not set; the related step will be limited or fail.", name
+            )
 
 
 def create_app(container: Container | None = None) -> FastAPI:
@@ -35,15 +39,19 @@ def create_app(container: Container | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         active = container or await build_container(settings)
-        warn_about_missing_keys(settings)
-        await cleanup_expired_sessions(active.store, ttl_days=settings.session_ttl_days)
-        recovered = await active.context.recover_interrupted()
-        if recovered:
-            logger.warning("Marked %d interrupted session(s) as failed", recovered)
-        app.state.container = active
+        cleanup: asyncio.Task[None] | None = None
         try:
+            warn_about_missing_keys(settings)
+            await cleanup_expired_sessions(active.store)
+            recovered = await active.context.recover_interrupted()
+            if recovered:
+                logger.warning("Marked %d interrupted session(s) as failed", recovered)
+            app.state.container = active
+            cleanup = asyncio.create_task(run_periodic_cleanup(active.store))
             yield
         finally:
+            if cleanup is not None:
+                cleanup.cancel()
             await active.aclose()
 
     app = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan)
