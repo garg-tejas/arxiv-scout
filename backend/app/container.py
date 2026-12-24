@@ -84,6 +84,7 @@ async def build_container(settings: Settings) -> Container:
             timeout_seconds=settings.llm_timeout_seconds,
         ),
         max_retries=settings.llm_max_retries,
+        fallback_model=settings.hf_fallback_model,
         max_concurrency=settings.llm_max_concurrency,
     )
     return assemble(

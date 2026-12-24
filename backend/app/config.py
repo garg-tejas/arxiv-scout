@@ -30,8 +30,9 @@ class Settings(BaseSettings):
     analysis_paper_cap: int = 8
     hf_base_url: str = "https://router.huggingface.co/v1"
     hf_api_key: str | None = None
-    hf_primary_model: str = "openai/gpt-oss-120b:novita"
+    hf_primary_model: str = "openai/gpt-oss-120b:deepinfra"
     hf_secondary_model: str = "Qwen/Qwen3.5-9B:together"
+    hf_fallback_model: str | None = "openai/gpt-oss-120b:groq"
     llm_timeout_seconds: float = 45.0
     llm_max_retries: int = 2
     llm_max_concurrency: int = 4

@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from integrations.llm import (
     LLMCompletion,
+    LLMError,
     LLMRouter,
     PrimaryHFChatClient,
     SecondaryHFChatClient,
@@ -83,6 +84,24 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(llm.get_route(LLMRole.SEARCH).provider, LLMProvider.PRIMARY)
         self.assertEqual(set(llm.role_routes), set(LLMRole))
+
+    async def test_a_failed_call_switches_to_the_fallback_model(self):
+        class DeadRoute(ScriptedPrimary):
+            async def complete(self, *, messages, model=None, **kwargs):
+                if model == "primary":
+                    raise LLMError("provider gone")
+                return await super().complete(messages=messages, model=model, **kwargs)
+
+        async def ask(**kwargs):
+            llm = router(DeadRoute(['{"value": 5}']), **kwargs)
+            return await llm.generate_structured(
+                role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
+            )
+
+        with self.assertLogs("integrations.llm", "WARNING"):
+            self.assertEqual((await ask(fallback_model="backup")).value, 5)
+        with self.assertRaises(LLMError):
+            await ask()
 
     async def test_concurrent_calls_are_capped(self):
         primary = ScriptedPrimary(['{"value": 1}'], delay=0.02)

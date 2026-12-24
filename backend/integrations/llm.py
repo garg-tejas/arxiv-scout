@@ -160,10 +160,12 @@ class LLMRouter:
         secondary_client: SecondaryHFChatClient,
         max_retries: int,
         max_concurrency: int = 4,
+        fallback_model: str | None = None,
     ) -> None:
         self.primary_client = primary_client
         self.secondary_client = secondary_client
         self.max_retries = max_retries
+        self.fallback_model = fallback_model or None
         self._slots = asyncio.Semaphore(max_concurrency)
         self.role_routes: dict[LLMRole, ModelRoute] = {
             role: (
@@ -174,9 +176,18 @@ class LLMRouter:
             for role in LLMRole
         }
 
-    async def _complete(self, client: BaseChatClient, **request: Any) -> LLMCompletion:
+    async def _complete(
+        self, client: BaseChatClient, *, model: str, **request: Any
+    ) -> LLMCompletion:
+        """Call the model, switching once to the fallback route if the call fails."""
         async with self._slots:
-            return await client.complete(**request)
+            try:
+                return await client.complete(model=model, **request)
+            except LLMError:
+                if self.fallback_model is None or self.fallback_model == model:
+                    raise
+                logger.warning("%s failed; trying %s", model, self.fallback_model)
+                return await client.complete(model=self.fallback_model, **request)
 
     def get_route(
         self, role: LLMRole, *, provider_override: LLMProvider | None = None
