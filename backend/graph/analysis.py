@@ -13,6 +13,7 @@ from models.citation import CitationGraph
 from models.enums import ArtifactType, PhaseType, StreamEventType
 from models.events import StreamEvent
 from models.papers import CuratedPaper
+from persistence.usage_store import BudgetExceededError
 from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
@@ -104,6 +105,8 @@ class AnalysisPipeline:
         paper = task["paper"]
         try:
             analysis = await self._analysis.analyze_paper(paper)
+        except BudgetExceededError:
+            raise  # not this paper's fault; stop the run
         except Exception:  # isolate one paper's failure from the rest of the run
             logger.exception("Analysis failed for paper %s", paper.paper_id)
             return {"failed_paper_ids": [paper.paper_id]}

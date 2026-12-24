@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from dataclasses import asdict, dataclass
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from openai import AsyncOpenAI
 from pydantic import TypeAdapter, ValidationError
@@ -42,6 +42,14 @@ class LLMCompletion:
     provider: LLMProvider
     model: str
     raw_response: dict[str, Any]
+    total_tokens: int = 0
+
+
+class TokenBudget(Protocol):
+    async def ensure_available(self) -> None:
+        """Raise when no more tokens may be used."""
+
+    async def record(self, tokens: int) -> None: ...
 
 
 class BaseChatClient:
@@ -76,6 +84,10 @@ class BaseChatClient:
                 timeout=self.timeout_seconds,
             )
         return self.client
+
+    async def aclose(self) -> None:
+        if self.client is not None:
+            await self.client.close()
 
     async def complete(
         self,
@@ -138,6 +150,7 @@ class BaseChatClient:
             provider=self.provider,
             model=request["model"],
             raw_response=completion.model_dump(mode="json"),
+            total_tokens=completion.usage.total_tokens if completion.usage else 0,
         )
 
 
@@ -161,11 +174,13 @@ class LLMRouter:
         max_retries: int,
         max_concurrency: int = 4,
         fallback_model: str | None = None,
+        budget: TokenBudget | None = None,
     ) -> None:
         self.primary_client = primary_client
         self.secondary_client = secondary_client
         self.max_retries = max_retries
         self.fallback_model = fallback_model or None
+        self._budget = budget
         self._slots = asyncio.Semaphore(max_concurrency)
         self.role_routes: dict[LLMRole, ModelRoute] = {
             role: (
@@ -176,18 +191,27 @@ class LLMRouter:
             for role in LLMRole
         }
 
+    async def aclose(self) -> None:
+        await self.primary_client.aclose()
+        await self.secondary_client.aclose()
+
     async def _complete(
         self, client: BaseChatClient, *, model: str, **request: Any
     ) -> LLMCompletion:
         """Call the model, switching once to the fallback route if the call fails."""
         async with self._slots:
+            if self._budget is not None:
+                await self._budget.ensure_available()
             try:
-                return await client.complete(model=model, **request)
+                completion = await client.complete(model=model, **request)
             except LLMError:
                 if self.fallback_model is None or self.fallback_model == model:
                     raise
                 logger.warning("%s failed; trying %s", model, self.fallback_model)
-                return await client.complete(model=self.fallback_model, **request)
+                completion = await client.complete(model=self.fallback_model, **request)
+            if self._budget is not None:
+                await self._budget.record(completion.total_tokens)
+            return completion
 
     def get_route(
         self, role: LLMRole, *, provider_override: LLMProvider | None = None

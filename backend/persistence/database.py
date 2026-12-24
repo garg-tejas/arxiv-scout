@@ -44,6 +44,12 @@ class DatabaseManager:
                 FOREIGN KEY(session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS llm_usage (
+                day TEXT PRIMARY KEY,
+                calls INTEGER NOT NULL,
+                tokens INTEGER NOT NULL
+            );
+
             DROP TABLE IF EXISTS graph_checkpoints;
             """
         )

@@ -32,6 +32,7 @@ from models.survey import (
 )
 from persistence.database import DatabaseManager
 from persistence.session_store import SessionStore
+from persistence.usage_store import UsageBudget
 
 PAPER_IDS = [f"p{i}" for i in range(6)]
 SHORTLIST_IDS = PAPER_IDS[:4]
@@ -128,6 +129,9 @@ class FakeLLM:
             raise RuntimeError("provider said: secret-detail")
         return self._answer(schema_type, user_prompt)
 
+    async def aclose(self) -> None:
+        return None
+
     def payloads(self, schema_type: type) -> list[dict[str, Any]]:
         """Decoded prompts sent for a schema, oldest first."""
         return [
@@ -206,8 +210,9 @@ class FakeLLM:
 class Harness:
     """The real app running on fakes, driven over HTTP."""
 
-    def __init__(self, tmp: Path) -> None:
+    def __init__(self, tmp: Path, **settings: Any) -> None:
         self.tmp = tmp
+        self.settings = {"write_requests_per_minute": 0, **settings}
         self.llm = FakeLLM()
         self.scholar = FakeScholar()
         self.arxiv = FakeArxiv()
@@ -222,6 +227,7 @@ class Harness:
             analysis_paper_cap=3,
             discovery_shortlist_size=4,
             log_level="WARNING",
+            **self.settings,
         )
         database = DatabaseManager(settings.database_path)
         await database.connect()
@@ -234,6 +240,9 @@ class Harness:
             arxiv=self.arxiv,  # type: ignore[arg-type]
             firecrawl=FakeFirecrawl(),  # type: ignore[arg-type]
             llm=self.llm,  # type: ignore[arg-type]
+            budget=UsageBudget(
+                database, daily_token_limit=settings.llm_daily_token_limit
+            ),
         )
 
     async def start(self) -> None:

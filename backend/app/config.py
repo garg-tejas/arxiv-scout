@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 45.0
     llm_max_retries: int = 2
     llm_max_concurrency: int = 4
+    # Zero disables either limit.
+    llm_daily_token_limit: int = 2_000_000
+    write_requests_per_minute: int = 30
+    # Reverse proxies in front of the app whose X-Forwarded-For entry is trusted.
+    trusted_proxies: int = Field(default=0, ge=0)
     log_level: str = "INFO"
     langsmith_tracing: bool = False
     langsmith_api_key: str | None = None

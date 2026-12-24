@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Header, HTTPException, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from app.dependencies import SessionsDep, StreamsDep
+from app.rate_limit import limit_writes
 from models.analysis import StartAnalysisRequest
 from models.discovery import (
     ConfirmTopicRequest,
@@ -17,7 +18,7 @@ from models.events import CreateSessionResponse
 from models.session import SessionSnapshot
 from models.survey import StartSurveyRequest, SurveyRevisionRequest
 
-router = APIRouter(tags=["sessions"])
+router = APIRouter(tags=["sessions"], dependencies=[Depends(limit_writes)])
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",

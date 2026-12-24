@@ -20,6 +20,7 @@ from models.enums import (
 from models.events import StreamEvent
 from models.session import SessionSnapshot
 from persistence.session_store import SessionStore
+from persistence.usage_store import BudgetExceededError, UsageBudget
 from services.stream_service import StreamService
 from workflows import transitions
 from workflows.errors import (
@@ -37,10 +38,16 @@ class SessionContext:
     """Shared plumbing for the phase workflows: storage, events, locking, failure."""
 
     def __init__(
-        self, *, store: SessionStore, streams: StreamService, ttl_days: int
+        self,
+        *,
+        store: SessionStore,
+        streams: StreamService,
+        budget: UsageBudget,
+        ttl_days: int,
     ) -> None:
         self.store = store
         self.streams = streams
+        self.budget = budget
         self.ttl_days = ttl_days
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
@@ -93,6 +100,7 @@ class SessionContext:
                 transitions.require_action(snapshot, *required)
             if validate is not None:
                 validate(snapshot)
+            await self.budget.ensure_available()
             transitions.begin(snapshot, phase, pending=pending)
             await self.persist(snapshot)
             return snapshot
@@ -141,6 +149,9 @@ class SessionContext:
             yield
         except asyncio.CancelledError:
             await asyncio.shield(self._record_failure(snapshot, RESTART_MESSAGE))
+            raise
+        except BudgetExceededError as exc:
+            await self._record_failure(snapshot, str(exc))
             raise
         except Exception as exc:
             logger.exception("%s (session %s)", message, snapshot.session_id)

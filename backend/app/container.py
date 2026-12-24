@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass
 
 from app.config import Settings
+from app.rate_limit import RateLimiter
 from graph.analysis import AnalysisPipeline
 from graph.survey import SurveyPipeline
 from integrations.arxiv import ArxivClient
@@ -12,6 +13,7 @@ from integrations.llm import LLMRouter, PrimaryHFChatClient, SecondaryHFChatClie
 from integrations.semantic_scholar import SemanticScholarClient
 from persistence.database import DatabaseManager
 from persistence.session_store import SessionStore
+from persistence.usage_store import UsageBudget
 from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
@@ -39,8 +41,11 @@ class Container:
     semantic_scholar: SemanticScholarClient
     arxiv: ArxivClient
     firecrawl: FirecrawlClient
+    llm: LLMRouter
+    rate_limiter: RateLimiter
 
     async def aclose(self) -> None:
+        await self.llm.aclose()
         await self.semantic_scholar.aclose()
         await self.arxiv.aclose()
         await self.firecrawl.aclose()
@@ -53,6 +58,7 @@ async def build_container(settings: Settings) -> Container:
     await database.connect()
     await database.initialize()
     store = SessionStore(database)
+    budget = UsageBudget(database, daily_token_limit=settings.llm_daily_token_limit)
 
     semantic_scholar = SemanticScholarClient(
         base_url=settings.semantic_scholar_base_url,
@@ -85,6 +91,7 @@ async def build_container(settings: Settings) -> Container:
         ),
         max_retries=settings.llm_max_retries,
         fallback_model=settings.hf_fallback_model,
+        budget=budget,
         max_concurrency=settings.llm_max_concurrency,
     )
     return assemble(
@@ -95,6 +102,7 @@ async def build_container(settings: Settings) -> Container:
         arxiv=arxiv,
         firecrawl=firecrawl,
         llm=llm,
+        budget=budget,
     )
 
 
@@ -107,11 +115,15 @@ def assemble(
     arxiv: ArxivClient,
     firecrawl: FirecrawlClient,
     llm: LLMRouter,
+    budget: UsageBudget,
 ) -> Container:
     """Wire services from already-built clients, so tests can pass fakes."""
     streams = StreamService(store, heartbeat_seconds=settings.sse_heartbeat_seconds)
     context = SessionContext(
-        store=store, streams=streams, ttl_days=settings.session_ttl_days
+        store=store,
+        streams=streams,
+        budget=budget,
+        ttl_days=settings.session_ttl_days,
     )
     artifacts = ArtifactService()
     discovery_service = DiscoveryService(
@@ -159,6 +171,8 @@ def assemble(
         semantic_scholar=semantic_scholar,
         arxiv=arxiv,
         firecrawl=firecrawl,
+        llm=llm,
+        rate_limiter=RateLimiter(per_minute=settings.write_requests_per_minute),
     )
 
 
