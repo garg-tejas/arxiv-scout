@@ -15,10 +15,12 @@ from prompts.analysis import (
     build_paper_analyzer_user_prompt,
 )
 from services.analysis_source import prepare_analysis_source
+from services.grounding import SourceText
 from services.text import collapse_whitespace, dedupe_strings
 
 logger = logging.getLogger(__name__)
 
+MAX_EVIDENCE_QUOTES = 8
 SECTION_HINTS = (
     "abstract",
     "introduction",
@@ -73,15 +75,13 @@ class AnalysisService:
         # Coverage comes from the actual prompt input, never generated metadata.
         analysis.source_coverage = SourceCoverage(**source_coverage)
         analysis.methodology = dedupe_strings(analysis.methodology, limit=4)
-        analysis.datasets = dedupe_strings(analysis.datasets)
-        analysis.metrics = dedupe_strings(analysis.metrics)
-        analysis.benchmarks = dedupe_strings(analysis.benchmarks)
         analysis.limitations = dedupe_strings(analysis.limitations, limit=4)
         analysis.explicit_citations = dedupe_strings(
             analysis.explicit_citations, limit=20
         )
         if analysis.core_claim:
             analysis.core_claim = collapse_whitespace(analysis.core_claim)
+        _keep_grounded(analysis, SourceText(f"{paper.title}\n{truncated_text}"))
         return analysis
 
     async def _fetch_full_text(self, arxiv_id: str) -> str | None:
@@ -126,3 +126,25 @@ class AnalysisService:
             "citation_count": paper.citation_count,
             "authors": [author.name for author in paper.authors],
         }
+
+
+def _keep_grounded(analysis: PaperAnalysis, source: SourceText) -> None:
+    """Drop names and quotes the model returned that its input does not contain."""
+    dropped: list[str] = []
+
+    def grounded(terms: list[str]) -> list[str]:
+        kept: list[str] = []
+        for term in dedupe_strings(terms):
+            (kept if source.mentions(term) else dropped).append(term)
+        return kept
+
+    analysis.datasets = grounded(analysis.datasets)
+    analysis.metrics = grounded(analysis.metrics)
+    analysis.benchmarks = grounded(analysis.benchmarks)
+    analysis.ungrounded_terms = dropped
+
+    quotes = analysis.evidence
+    analysis.evidence = [q for q in quotes if source.contains_quote(q.quote)][
+        :MAX_EVIDENCE_QUOTES
+    ]
+    analysis.rejected_quotes = sum(not source.contains_quote(q.quote) for q in quotes)

@@ -18,6 +18,13 @@ class StartAnalysisRequest(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
 
 
+class EvidenceQuote(BaseModel):
+    """A sentence copied from the paper, and the extracted statement it supports."""
+
+    supports: str
+    quote: str
+
+
 class PaperAnalysis(BaseModel):
     paper_id: str
     analysis_quality: AnalysisQuality = AnalysisQuality.ABSTRACT_ONLY
@@ -28,6 +35,11 @@ class PaperAnalysis(BaseModel):
     benchmarks: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     explicit_citations: list[str] = Field(default_factory=list)
+    # Only quotes found verbatim in the supplied text are kept.
+    evidence: list[EvidenceQuote] = Field(default_factory=list)
+    rejected_quotes: int = 0
+    # Datasets, metrics and benchmarks dropped because the text never names them.
+    ungrounded_terms: list[str] = Field(default_factory=list)
     source_coverage: SourceCoverage | None = None
 
 
