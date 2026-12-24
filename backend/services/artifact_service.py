@@ -57,16 +57,16 @@ class ArtifactService:
         ).lower()
         keyword_map = {
             "graph neural network": (
-                r"\bgraph neural network\b",
-                r"\bgnn\b",
-                r"\bgcn\b",
-                r"\bgat\b",
+                r"\bgraph neural networks?\b",
+                r"\bgnns?\b",
+                r"\bgcns?\b",
+                r"\bgats?\b",
             ),
-            "transformer": (r"\btransformer\b", r"\bself-attention\b"),
+            "transformer": (r"\btransformers?\b", r"\bself-attention\b"),
             "diffusion model": (r"\bdiffusion\b",),
-            "large language model": (r"\bllm\b", r"\blarge language model\b"),
-            "convolutional network": (r"\bcnn\b", r"\bconvolutional\b"),
-            "recurrent network": (r"\brnn\b", r"\blstm\b", r"\bgru\b"),
+            "large language model": (r"\bllms?\b", r"\blarge language models?\b"),
+            "convolutional network": (r"\bcnns?\b", r"\bconvolutional\b"),
+            "recurrent network": (r"\brnns?\b", r"\blstms?\b", r"\bgrus?\b"),
             "retrieval model": (r"\bretriev(?:al|er)\b",),
         }
         for label, patterns in keyword_map.items():

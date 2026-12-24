@@ -414,8 +414,10 @@ def _cluster_paper_payload(
 
 
 def _edge_payload(graph: CitationGraph | None) -> list[dict[str, str]]:
+    """Edges between the surveyed papers; context papers can add hundreds more."""
     if graph is None:
         return []
+    seeds = {node.node_id for node in graph.seed_nodes}
     return [
         {
             "source": edge.source,
@@ -424,6 +426,7 @@ def _edge_payload(graph: CitationGraph | None) -> list[dict[str, str]]:
             "evidence_level": edge.evidence_level.value,
         }
         for edge in graph.edges
+        if edge.source in seeds and edge.target in seeds
     ]
 
 

@@ -448,9 +448,10 @@ def _narrative_summary(
     parts: list[str] = []
     if direct:
         parts.append(
-            "Direct lineage: "
+            "Possible direct lineage: "
             + " ".join(
-                f"{seeds[e.source].title} directly builds on {seeds[e.target].title}."
+                f"{seeds[e.source].title} cites {seeds[e.target].title} and "
+                "shares its evaluation data or method terms."
                 for e in direct[:SUMMARY_SENTENCE_LIMIT]
             )
         )
@@ -458,8 +459,8 @@ def _narrative_summary(
         parts.append(
             "Inferred lineage: "
             + " ".join(
-                f"{seeds[e.source].title} shows inferred method continuity with "
-                f"{seeds[e.target].title}."
+                f"{seeds[e.source].title} may follow {seeds[e.target].title}, "
+                "linked through a paper that connects them."
                 for e in inferred[:SUMMARY_SENTENCE_LIMIT]
             )
         )
@@ -467,10 +468,7 @@ def _narrative_summary(
         titles = ", ".join(
             c.title for c in list(retained.values())[:SUMMARY_SENTENCE_LIMIT]
         )
-        parts.append(
-            f"Retained one-hop context nodes include {titles}, which connect "
-            "multiple approved papers."
-        )
+        parts.append(f"Related papers one citation away include {titles}.")
     if not parts and lineage_paths:
         parts.append(lineage_paths[0].summary)
     return " ".join(parts) or (

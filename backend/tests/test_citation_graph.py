@@ -3,7 +3,9 @@ import unittest
 from models.analysis import PaperAnalysis
 from models.enums import CitationEdgeType, EvidenceLevel
 from models.papers import CuratedPaper
+from services.artifact_service import ArtifactService
 from services.citation_graph_service import assemble_graph, has_method_overlap
+from services.survey_service import _edge_payload
 
 
 def paper(paper_id: str, year: int) -> CuratedPaper:
@@ -85,6 +87,19 @@ class DirectExtensionTests(unittest.TestCase):
         self.assertFalse(has_method_overlap(first, None))
 
 
+class ModelTypeTests(unittest.TestCase):
+    def test_plural_and_singular_names_are_recognized(self):
+        for text, expected in (
+            ("We fine-tune LLMs", "large language model"),
+            ("large language models", "large language model"),
+            ("Stacked Transformers", "transformer"),
+            ("GNNs", "graph neural network"),
+            ("a linear probe", None),
+        ):
+            found = ArtifactService._infer_model_type(analysis("x", methodology=[text]))
+            self.assertEqual(found, expected, text)
+
+
 class InferredExtensionTests(unittest.TestCase):
     def test_bridge_through_a_context_paper_points_from_citer_to_cited(self):
         newer, older = paper("new", 2023), paper("old", 2020)
@@ -126,6 +141,28 @@ class InferredExtensionTests(unittest.TestCase):
             {"a": {"references": [ref("minor", citations=2)]}},
         )
         self.assertEqual(graph.context_nodes, [])
+
+    def test_clustering_prompt_gets_edges_between_seeds_only(self):
+        seeds = [paper(f"s{i}", 2022) for i in range(8)]
+        shared = [ref(f"c{i}") for i in range(40)]
+        graph = assemble_graph(
+            seeds,
+            [analysis(s.paper_id) for s in seeds],
+            {s.paper_id: {"references": shared} for s in seeds},
+        )
+        self.assertGreater(len(graph.edges), 300)
+        self.assertEqual(len(_edge_payload(graph)), 28)
+
+    def test_summary_does_not_claim_more_than_the_edges_show(self):
+        a, b = paper("a", 2022), paper("b", 2022)
+        graph = assemble_graph(
+            [a, b],
+            [analysis("a", datasets=["cora"]), analysis("b", datasets=["cora"])],
+            {"a": {"references": [ref("b"), ref("famous", citations=900)]}},
+        )
+        self.assertIn("Title a cites Title b", graph.narrative_summary)
+        self.assertNotIn("builds on", graph.narrative_summary)
+        self.assertNotIn("multiple", graph.narrative_summary)
 
     def test_missing_context_for_a_seed_still_builds_a_graph(self):
         graph = assemble_graph(
