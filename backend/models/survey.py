@@ -45,6 +45,8 @@ class SurveySection(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
     revision_count: int = 0
     accepted: bool = False
+    # What the reviewer or the citation check still objects to; empty when accepted.
+    open_issues: list[str] = Field(default_factory=list)
 
 
 class SurveySectionDraft(BaseModel):
@@ -55,7 +57,7 @@ class SurveySectionDraft(BaseModel):
 class SectionReviewResult(BaseModel):
     verdict: ReviewVerdict
     feedback: str
-    revision_count: int = 0
+    unsupported_claims: list[str] = Field(default_factory=list)
 
 
 class SurveyAssemblyDraft(BaseModel):

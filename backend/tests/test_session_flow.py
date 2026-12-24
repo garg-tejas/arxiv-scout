@@ -9,7 +9,13 @@ from models.analysis import PaperAnalysis
 from models.discovery import CurationBatchResult
 from models.enums import ReviewVerdict
 from models.session import SearchInterpretation
-from models.survey import SurveyBrief, SurveySectionDraft, ThemeClusterBatch
+from models.survey import (
+    SectionReviewResult,
+    SurveyAssemblyDraft,
+    SurveyBrief,
+    SurveySectionDraft,
+    ThemeClusterBatch,
+)
 from tests.support import SHORTLIST_IDS, Harness
 
 
@@ -314,6 +320,78 @@ class SurveyBehaviourTests(SessionFlowCase):
         self.assertEqual(
             h.llm.calls.count("SurveySectionDraft"), 3 * len(survey["survey_sections"])
         )
+
+    async def test_writer_revises_its_draft_against_the_papers_the_reviewer_sees(self):
+        h = self.h
+        h.llm.verdict = ReviewVerdict.REVISE
+        sid = await h.to_analysed()
+        await self._start(sid)
+
+        first, *redrafts = [
+            p
+            for p in h.llm.payloads(SurveySectionDraft)
+            if p["theme"]["title"] == "alpha"
+        ]
+        self.assertIsNone(first["previous_draft"])
+        self.assertEqual(len(redrafts), 2)
+        for payload in redrafts:
+            self.assertIn("draft", payload["previous_draft"]["content_markdown"])
+            self.assertIn("tighten", payload["revision_feedback"])
+        for payload in h.llm.payloads(SectionReviewResult):
+            for paper in payload["papers"]:
+                self.assertEqual(paper["core_claim"], "A fixture claim.")
+                self.assertEqual(paper["quotes"], ["We measure accuracy on Cora."])
+
+    async def test_reader_revision_edits_the_current_section(self):
+        h = self.h
+        sid = await h.to_analysed()
+        before = await self._start(sid)
+        h.llm.prompts.clear()
+        await h.post(
+            f"/sessions/{sid}/survey/revise",
+            {"revisions": [{"section_id": "alpha", "feedback": "shorter"}]},
+        )
+        (payload,) = h.llm.payloads(SurveySectionDraft)
+        self.assertEqual(
+            payload["previous_draft"]["content_markdown"],
+            before["survey_sections"][0]["content_markdown"],
+        )
+        self.assertEqual(payload["revision_feedback"], "shorter")
+
+    async def test_introduction_and_conclusion_are_written_from_the_sections(self):
+        h = self.h
+        survey = await self._start(await h.to_analysed())
+        (payload,) = h.llm.payloads(SurveyAssemblyDraft)
+        self.assertEqual(
+            [s["content_markdown"] for s in payload["sections"]],
+            [s["content_markdown"] for s in survey["survey_sections"]],
+        )
+
+    async def test_a_section_the_reviewer_keeps_rejecting_is_not_accepted(self):
+        h = self.h
+        h.llm.unsupported_claims = ["Beats every baseline."]
+        survey = await self._start(await h.to_analysed())
+        for section in survey["survey_sections"]:
+            self.assertFalse(section["accepted"])
+            self.assertEqual(section["revision_count"], 2)
+            self.assertIn("Beats every baseline.", section["open_issues"][0])
+
+    async def test_accepted_sections_have_no_open_issues(self):
+        survey = await self._start(await self.h.to_analysed())
+        for section in survey["survey_sections"]:
+            self.assertTrue(section["accepted"])
+            self.assertEqual(section["open_issues"], [])
+        self.assertIn("- [P1] ", survey["final_survey_document"]["markdown"])
+
+    async def test_invented_citations_are_rejected_and_removed(self):
+        h = self.h
+        h.llm.citation = "P99"
+        survey = await self._start(await h.to_analysed())
+        for section in survey["survey_sections"]:
+            self.assertFalse(section["accepted"])
+            self.assertIn("P99", section["open_issues"][0])
+            self.assertNotIn("P99", section["content_markdown"])
+        self.assertNotIn("P99", survey["final_survey_document"]["markdown"])
 
     async def test_failed_survey_can_be_restarted(self):
         h = self.h

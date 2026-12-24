@@ -6,11 +6,12 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from models.enums import ArtifactType, PhaseType, ReviewVerdict, StreamEventType
+from models.enums import ArtifactType, PhaseType, StreamEventType
 from models.events import StreamEvent
 from models.survey import SurveyBrief, SurveyDocument, SurveySection, ThemeCluster
+from services.citations import drop_unknown_citations
 from services.stream_service import StreamService
-from services.survey_service import SurveyInputs, SurveyService
+from services.survey_service import SurveyInputs, SurveyService, section_keys
 
 MAX_REDRAFTS = 2
 
@@ -38,6 +39,7 @@ class SectionTask(TypedDict):
     brief: SurveyBrief
     cluster: ThemeCluster
     feedback: str | None
+    previous: SurveySection | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,30 +145,38 @@ class SurveyPipeline:
     async def _write_section(self, task: SectionTask, /) -> SurveyState:
         inputs, brief, cluster = task["inputs"], task["brief"], task["cluster"]
         reader_feedback = task["feedback"]
-        feedback = reader_feedback
         section = await self._survey.draft_section(
-            inputs, brief, cluster, revision_feedback=feedback
+            inputs,
+            brief,
+            cluster,
+            previous=task["previous"],
+            revision_feedback=reader_feedback,
         )
         while True:
-            review = await self._survey.review_section(section, cluster, brief)
-            if (
-                review.verdict == ReviewVerdict.ACCEPT
-                or section.revision_count >= MAX_REDRAFTS
-            ):
+            problems = await self._survey.review_section(
+                inputs, brief, cluster, section
+            )
+            if not problems or section.revision_count >= MAX_REDRAFTS:
                 break
+            review = "\n".join(f"- {problem}" for problem in problems)
             feedback = (
-                f"{reader_feedback}\n\nReviewer: {review.feedback}"
+                f"{reader_feedback}\n\nReviewer:\n{review}"
                 if reader_feedback
-                else review.feedback
+                else review
             )
             section = await self._survey.draft_section(
                 inputs,
                 brief,
                 cluster,
+                previous=section,
                 revision_feedback=feedback,
                 revision_count=section.revision_count + 1,
             )
-        section.accepted = True
+        section.accepted = not problems
+        section.open_issues = problems
+        section.content_markdown = drop_unknown_citations(
+            section.content_markdown, section_keys(inputs, section)
+        )
         await self._streams.publish(
             StreamEvent(
                 session_id=task["session_id"],
@@ -196,6 +206,7 @@ def _section_task(
         "brief": state["brief"],
         "cluster": cluster,
         "feedback": feedback,
+        "previous": state.get("sections", {}).get(cluster.cluster_id),
     }
     return Send("write_section", task)
 

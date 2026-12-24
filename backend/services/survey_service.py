@@ -8,7 +8,7 @@ from integrations.llm import LLMRouter
 from models.analysis import AnalysisSummary, MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
 from models.discovery import SteeringPreferences
-from models.enums import CitationEdgeType, LLMRole
+from models.enums import CitationEdgeType, LLMRole, ReviewVerdict
 from models.papers import CuratedPaper
 from models.survey import (
     SectionReviewResult,
@@ -31,6 +31,11 @@ from prompts.survey import (
     build_survey_assembler_user_prompt,
     build_survey_orchestrator_user_prompt,
     build_thematic_clustering_user_prompt,
+)
+from services.citations import (
+    citation_problems,
+    drop_unknown_citations,
+    paper_keys,
 )
 from services.text import collapse_whitespace, dedupe_strings
 
@@ -144,9 +149,11 @@ class SurveyService:
         brief: SurveyBrief,
         cluster: ThemeCluster,
         *,
+        previous: SurveySection | None = None,
         revision_feedback: str | None = None,
         revision_count: int = 0,
     ) -> SurveySection:
+        """Write the section, or edit `previous` according to the feedback."""
         papers = {p.paper_id: p for p in inputs.papers}
         ordered_ids = sorted(
             cluster.paper_ids,
@@ -158,10 +165,15 @@ class SurveyService:
         )
         payload = {
             "brief": brief.model_dump(mode="json"),
-            "cluster": cluster.model_dump(mode="json"),
+            "theme": {"title": cluster.title, "description": cluster.description},
             "papers": _cluster_paper_payload(ordered_ids, inputs),
             "cluster_lineage": _lineage_lines(
                 ordered_ids, inputs.citation_graph, papers
+            ),
+            "previous_draft": (
+                {"title": previous.title, "content_markdown": previous.content_markdown}
+                if previous
+                else None
             ),
             "revision_feedback": revision_feedback,
         }
@@ -185,16 +197,24 @@ class SurveyService:
         )
 
     async def review_section(
-        self, section: SurveySection, cluster: ThemeCluster, brief: SurveyBrief
-    ) -> SectionReviewResult:
+        self,
+        inputs: SurveyInputs,
+        brief: SurveyBrief,
+        cluster: ThemeCluster,
+        section: SurveySection,
+    ) -> list[str]:
+        """Problems left in the section; an empty list means it is accepted.
+
+        Citations are checked in code; the model judges support and quality against
+        the same evidence the writer had.
+        """
         payload = {
             "brief": brief.model_dump(mode="json"),
-            "cluster": cluster.model_dump(mode="json"),
+            "theme": {"title": cluster.title, "description": cluster.description},
+            "papers": _cluster_paper_payload(section.paper_ids, inputs),
             "section": {
                 "title": section.title,
                 "content_markdown": section.content_markdown,
-                "paper_ids": section.paper_ids,
-                "revision_count": section.revision_count,
             },
         }
         review = await self.llm_router.generate_structured(
@@ -205,8 +225,20 @@ class SurveyService:
             ),
             schema_type=SectionReviewResult,
         )
-        review.revision_count = section.revision_count
-        return review
+        keys = section_keys(inputs, section)
+        problems = citation_problems(
+            section.content_markdown, known=keys, required=keys
+        )
+        problems += [
+            f"Not supported by the cited paper: {claim}"
+            for claim in dedupe_strings(review.unsupported_claims)
+        ]
+        if review.verdict == ReviewVerdict.REVISE:
+            problems.append(
+                collapse_whitespace(review.feedback)
+                or "The reviewer asked for changes."
+            )
+        return problems
 
     async def assemble_document(
         self,
@@ -216,7 +248,10 @@ class SurveyService:
     ) -> SurveyDocument:
         payload = {
             "brief": brief.model_dump(mode="json"),
-            "section_titles": [section.title for section in sections],
+            "sections": [
+                {"title": s.title, "content_markdown": s.content_markdown}
+                for s in sections
+            ],
             "citation_graph_summary": (
                 inputs.citation_graph.narrative_summary
                 if inputs.citation_graph
@@ -241,9 +276,13 @@ class SurveyService:
             ),
             schema_type=SurveyAssemblyDraft,
         )
-        introduction = (draft.introduction or "").strip()
-        conclusion = (draft.conclusion or "").strip()
-        references = [_reference_line(paper) for paper in inputs.papers]
+        keys = paper_keys(inputs.papers)
+        known = set(keys.values())
+        introduction = drop_unknown_citations((draft.introduction or "").strip(), known)
+        conclusion = drop_unknown_citations((draft.conclusion or "").strip(), known)
+        references = [
+            _reference_line(keys[paper.paper_id], paper) for paper in inputs.papers
+        ]
         title = (brief.angle or "").strip() or DEFAULT_SURVEY_TITLE
         markdown = "\n".join(
             [
@@ -272,6 +311,12 @@ class SurveyService:
             references=references,
             markdown=markdown,
         )
+
+
+def section_keys(inputs: SurveyInputs, section: SurveySection) -> list[str]:
+    """Citation keys of the papers the section was written from."""
+    keys = paper_keys(inputs.papers)
+    return [keys[pid] for pid in section.paper_ids if pid in keys]
 
 
 def _normalize_brief(brief: SurveyBrief, *, fallback_topic: str) -> SurveyBrief:
@@ -341,6 +386,7 @@ def _cluster_paper_payload(
     ordered_ids: list[str], inputs: SurveyInputs
 ) -> list[dict[str, object]]:
     papers = {p.paper_id: p for p in inputs.papers}
+    keys = paper_keys(inputs.papers)
     analyses = {a.paper_id: a for a in inputs.analyses}
     rows = {r.paper_id: r for r in inputs.comparison_rows}
     payload: list[dict[str, object]] = []
@@ -351,7 +397,7 @@ def _cluster_paper_payload(
         row = rows.get(paper_id)
         payload.append(
             {
-                "paper_id": paper_id,
+                "key": keys[paper_id],
                 "title": paper.title,
                 "year": paper.year,
                 "model_type": row.model_type if row else None,
@@ -361,6 +407,7 @@ def _cluster_paper_payload(
                 "metrics": analysis.metrics,
                 "benchmarks": analysis.benchmarks,
                 "limitations": analysis.limitations,
+                "quotes": [quote.quote for quote in analysis.evidence],
             }
         )
     return payload
@@ -407,13 +454,13 @@ def _lineage_lines(
     ]
 
 
-def _reference_line(paper: CuratedPaper) -> str:
+def _reference_line(key: str, paper: CuratedPaper) -> str:
     if paper.arxiv_id:
         return (
-            f"- {paper.title} ([arXiv:{paper.arxiv_id}]"
+            f"- [{key}] {paper.title} ([arXiv:{paper.arxiv_id}]"
             f"(https://arxiv.org/abs/{paper.arxiv_id}))"
         )
-    return f"- {paper.title}"
+    return f"- [{key}] {paper.title}"
 
 
 def _comparison_table(rows: list[MethodComparisonRow]) -> str:
@@ -424,12 +471,26 @@ def _comparison_table(rows: list[MethodComparisonRow]) -> str:
     if not rows:
         return f"{header}\n| No analyzed papers | - | - | - | - | - |"
     body = [
-        f"| {row.title} | {row.analysis_quality.value} | "
-        f"{row.model_type or 'Unknown'} | {', '.join(row.datasets) or 'None'} | "
-        f"{', '.join(row.metrics) or 'None'} | {row.primary_limitation or 'None'} |"
+        "| "
+        + " | ".join(
+            _cell(value)
+            for value in (
+                row.title,
+                row.analysis_quality.value,
+                row.model_type or "Unknown",
+                ", ".join(row.datasets) or "None",
+                ", ".join(row.metrics) or "None",
+                row.primary_limitation or "None",
+            )
+        )
+        + " |"
         for row in rows
     ]
     return "\n".join([header, *body])
+
+
+def _cell(value: str) -> str:
+    return collapse_whitespace(value).replace("|", "\\|")
 
 
 def _slugify(value: str) -> str:

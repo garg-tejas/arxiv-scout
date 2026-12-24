@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from app.config import Settings
 from app.container import Container, assemble
 from app.main import create_app
 from integrations.arxiv import ArxivMetadata
-from models.analysis import PaperAnalysis
+from models.analysis import EvidenceQuote, PaperAnalysis
 from models.discovery import (
     CuratedCandidateAssessment,
     CurationBatchResult,
@@ -46,7 +47,7 @@ class FakeScholar:
                 "paperId": pid,
                 "externalIds": {"ArXiv": f"2401.0000{i}"},
                 "title": f"Scholar title {pid}",
-                "abstract": f"Abstract {pid}",
+                "abstract": f"Abstract {pid}. We measure accuracy on Cora.",
                 "year": 2020 + i,
                 "citationCount": 10 * (i + 1),
                 "authors": [{"name": f"Author {i}"}],
@@ -77,7 +78,7 @@ class FakeArxiv:
             aid: ArxivMetadata(
                 arxiv_id=aid,
                 title=f"arXiv title {aid}",
-                abstract=f"arXiv abstract {aid}",
+                abstract=f"arXiv abstract {aid}. We measure accuracy on Cora.",
                 year=2021,
                 authors=["Ada", "Grace"],
             )
@@ -102,7 +103,10 @@ class FakeLLM:
     def __init__(self) -> None:
         self.themes = ["alpha", "beta"]
         self.verdict = ReviewVerdict.ACCEPT
+        self.unsupported_claims: list[str] = []
+        self.citation: str | None = None
         self.calls: list[str] = []
+        self.prompts: list[tuple[str, str]] = []
         self.drafts = 0
         self.fail_schemas: set[type] = set()
         self.fail_prompt_containing: str | None = None
@@ -113,6 +117,7 @@ class FakeLLM:
         self, *, schema_type: Any, user_prompt: str = "", **_: Any
     ) -> Any:
         self.calls.append(schema_type.__name__)
+        self.prompts.append((schema_type.__name__, user_prompt))
         if self.gate is not None and schema_type is self.gated_schema:
             await self.gate.wait()
         if schema_type in self.fail_schemas or (
@@ -121,9 +126,17 @@ class FakeLLM:
             and self.fail_prompt_containing in user_prompt
         ):
             raise RuntimeError("provider said: secret-detail")
-        return self._answer(schema_type)
+        return self._answer(schema_type, user_prompt)
 
-    def _answer(self, schema_type: Any) -> Any:
+    def payloads(self, schema_type: type) -> list[dict[str, Any]]:
+        """Decoded prompts sent for a schema, oldest first."""
+        return [
+            json.loads(prompt)
+            for name, prompt in self.prompts
+            if name == schema_type.__name__
+        ]
+
+    def _answer(self, schema_type: Any, user_prompt: str) -> Any:
         if schema_type is SearchInterpretation:
             return SearchInterpretation(
                 normalized_topic="graph learning",
@@ -151,6 +164,12 @@ class FakeLLM:
                 methodology=["message passing over graphs"],
                 datasets=["cora"],
                 metrics=["accuracy"],
+                evidence=[
+                    EvidenceQuote(
+                        supports="A fixture claim.",
+                        quote="We measure accuracy on Cora.",
+                    )
+                ],
             )
         if schema_type is SurveyBrief:
             return SurveyBrief(angle="Fixture angle", audience="reviewers")
@@ -168,11 +187,17 @@ class FakeLLM:
             )
         if schema_type is SurveySectionDraft:
             self.drafts += 1
+            keys = ", ".join(p["key"] for p in json.loads(user_prompt)["papers"])
             return SurveySectionDraft(
-                title="Section", content_markdown=f"draft {self.drafts}"
+                title="Section",
+                content_markdown=f"draft {self.drafts} [{self.citation or keys}].",
             )
         if schema_type is SectionReviewResult:
-            return SectionReviewResult(verdict=self.verdict, feedback="tighten")
+            return SectionReviewResult(
+                verdict=self.verdict,
+                feedback="tighten",
+                unsupported_claims=self.unsupported_claims,
+            )
         if schema_type is SurveyAssemblyDraft:
             return SurveyAssemblyDraft(introduction="intro", conclusion="outro")
         raise AssertionError(f"Unexpected schema {schema_type}")
