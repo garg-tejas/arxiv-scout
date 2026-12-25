@@ -40,9 +40,14 @@ export function DiscoveryView({
     setTopicInput(snapshot.topic ?? "");
   }, [snapshot.topic]);
 
+  // Every refresh builds new arrays; only changed ids may replace unsaved ticks.
+  const paperIdsKey = JSON.stringify([
+    snapshot.approved_papers,
+    snapshot.latest_shortlist.map((paper) => paper.paper_id),
+  ]);
   useEffect(() => {
     setSelectedPaperIds(snapshot.approved_papers);
-  }, [snapshot.approved_papers]);
+  }, [paperIdsKey]);
 
   const approvedPapers = useMemo(() => resolveApprovedPapers(snapshot), [snapshot]);
   const canConfirmTopic = snapshot.allowed_actions.includes("confirm_topic");

@@ -10,8 +10,6 @@ interface AnalysisViewProps {
   onStartAnalysis: (paperIds: string[]) => Promise<void>;
 }
 
-const ANALYSIS_CAP = 8;
-
 function resolveApprovedPapers(snapshot: SessionSnapshot): CuratedPaper[] {
   if (snapshot.approved_paper_details.length > 0) {
     return snapshot.approved_paper_details;
@@ -48,25 +46,15 @@ export function AnalysisView({
   const approvedPapers = useMemo(() => resolveApprovedPapers(snapshot), [snapshot]);
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>([]);
 
+  const paperCap = snapshot.analysis_paper_cap;
+  const analyzedIds = snapshot.analysis_summary.selected_paper_ids;
+  const defaultSelection = analyzedIds.length > 0
+    ? analyzedIds
+    : snapshot.approved_papers.slice(0, paperCap);
+  // Every refresh builds new arrays; only changed ids may replace the user's selection.
   useEffect(() => {
-    if (snapshot.current_checkpoint === "analysis_selection") {
-      if (snapshot.analysis_summary.selected_paper_ids.length > 0) {
-        setSelectedPaperIds(snapshot.analysis_summary.selected_paper_ids);
-      } else {
-        setSelectedPaperIds(approvedPapers.slice(0, ANALYSIS_CAP).map((paper) => paper.paper_id));
-      }
-      return;
-    }
-    if (snapshot.analysis_summary.selected_paper_ids.length > 0) {
-      setSelectedPaperIds(snapshot.analysis_summary.selected_paper_ids);
-      return;
-    }
-    if (approvedPapers.length <= ANALYSIS_CAP) {
-      setSelectedPaperIds(approvedPapers.map((paper) => paper.paper_id));
-    } else {
-      setSelectedPaperIds(approvedPapers.slice(0, ANALYSIS_CAP).map((paper) => paper.paper_id));
-    }
-  }, [approvedPapers, snapshot.analysis_summary.selected_paper_ids, snapshot.current_checkpoint]);
+    setSelectedPaperIds(defaultSelection);
+  }, [JSON.stringify(defaultSelection)]);
 
   const approvedMap = useMemo(
     () => new Map(approvedPapers.map((paper) => [paper.paper_id, paper])),
@@ -76,14 +64,14 @@ export function AnalysisView({
     snapshot.allowed_actions.includes("start_analysis") ||
     snapshot.allowed_actions.includes("select_analysis_papers") ||
     snapshot.current_checkpoint === "analysis_selection";
-  const overCap = approvedPapers.length > ANALYSIS_CAP;
+  const overCap = approvedPapers.length > paperCap;
 
   function toggleSelection(paperId: string) {
     setSelectedPaperIds((current) => {
       if (current.includes(paperId)) {
         return current.filter((value) => value !== paperId);
       }
-      if (current.length >= ANALYSIS_CAP) {
+      if (current.length >= paperCap) {
         return current;
       }
       return [...current, paperId];
@@ -125,20 +113,20 @@ export function AnalysisView({
         <div className="panel-header">
           <h3>Analysis Selection</h3>
           <span className="helper-copy">
-            {approvedPapers.length} approved &nbsp;·&nbsp; max {ANALYSIS_CAP} per run
+            {approvedPapers.length} approved &nbsp;·&nbsp; max {paperCap} per run
           </span>
         </div>
         {approvedPapers.length > 0 ? (
           <>
             {overCap && (
               <p className="inline-note">
-                More than {ANALYSIS_CAP} papers approved — select a subset before starting.
+                More than {paperCap} papers approved — select a subset before starting.
               </p>
             )}
             <div className="selection-grid">
               {approvedPapers.map((paper) => {
                 const selected = selectedPaperIds.includes(paper.paper_id);
-                const disabled = busy || (!selected && selectedPaperIds.length >= ANALYSIS_CAP);
+                const disabled = busy || (!selected && selectedPaperIds.length >= paperCap);
                 return (
                   <label
                     className={`selection-card ${selected ? "selection-card-selected" : ""}`}

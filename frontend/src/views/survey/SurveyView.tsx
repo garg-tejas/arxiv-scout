@@ -39,7 +39,8 @@ export function SurveyView({
     setAudience(snapshot.survey_brief?.audience ?? "");
     setEmphasis((snapshot.survey_brief?.emphasis ?? []).join(", "));
     setComparisons((snapshot.survey_brief?.comparisons ?? []).join(", "));
-  }, [snapshot.survey_brief]);
+    // Every refresh builds a new object; only a changed brief may replace edits.
+  }, [JSON.stringify(snapshot.survey_brief)]);
 
   const canOpenBrief = snapshot.allowed_actions.includes("start_survey");
   const canGenerate =

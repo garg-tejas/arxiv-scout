@@ -14,6 +14,7 @@ export const placeholderSnapshot: SessionSnapshot = {
     exclude: [],
     emphasize: [],
   },
+  analysis_paper_cap: 8,
   approved_papers: [],
   approved_paper_details: [],
   latest_shortlist: [],

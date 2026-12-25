@@ -29,12 +29,14 @@ export class SessionStream {
       }
     };
     for (const eventType of EVENT_TYPES) {
-      this.eventSource.addEventListener(eventType, handleMessage as EventListener);
+      this.eventSource.addEventListener(eventType, (event) => {
+        // "error" is both the server's failed-step event, which carries a message,
+        // and the browser's own signal for a lost connection, which does not.
+        if (event instanceof MessageEvent) handleMessage(event);
+        else onError?.(event);
+      });
     }
     this.eventSource.onmessage = handleMessage;
-    this.eventSource.onerror = (event) => {
-      onError?.(event);
-    };
     return this.eventSource;
   }
 

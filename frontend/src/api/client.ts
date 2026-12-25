@@ -208,6 +208,7 @@ export interface SessionSnapshot {
   topic: string | null;
   search_interpretation: SearchInterpretation | null;
   steering_preferences: SteeringPreferences;
+  analysis_paper_cap: number;
   approved_papers: string[];
   approved_paper_details: CuratedPaper[];
   latest_shortlist: CuratedPaper[];
