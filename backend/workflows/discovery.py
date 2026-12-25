@@ -105,9 +105,10 @@ class DiscoveryWorkflow:
             shortlist, rows = await self._shortlist(
                 snapshot, snapshot.steering_preferences
             )
-            await self._publish_shortlist(
-                snapshot, shortlist, rows, "Curated shortlist is ready for review."
-            )
+            await self._save_shortlist(snapshot, shortlist, rows)
+        await self._announce_shortlist(
+            snapshot, "Curated shortlist is ready for review."
+        )
         return snapshot
 
     async def nudge(self, session_id: str, text: str) -> SessionSnapshot:
@@ -140,12 +141,10 @@ class DiscoveryWorkflow:
             )
             shortlist, rows = await self._shortlist(snapshot, steering)
             snapshot.steering_preferences = steering
-            await self._publish_shortlist(
-                snapshot,
-                shortlist,
-                rows,
-                "Updated shortlist is ready after applying the steering nudge.",
-            )
+            await self._save_shortlist(snapshot, shortlist, rows)
+        await self._announce_shortlist(
+            snapshot, "Updated shortlist is ready after applying the steering nudge."
+        )
         return snapshot
 
     async def update_approved_papers(
@@ -194,12 +193,11 @@ class DiscoveryWorkflow:
             steering=steering,
         )
 
-    async def _publish_shortlist(
+    async def _save_shortlist(
         self,
         snapshot: SessionSnapshot,
         shortlist: list[CuratedPaper],
         rows: list[MethodExtractionRow],
-        message: str,
     ) -> None:
         snapshot.latest_shortlist = shortlist
         snapshot.preliminary_method_table = rows
@@ -214,6 +212,10 @@ class DiscoveryWorkflow:
             actions=transitions.SHORTLIST_ACTIONS,
         )
         await self._ctx.persist(snapshot)
+
+    async def _announce_shortlist(
+        self, snapshot: SessionSnapshot, message: str
+    ) -> None:
         checkpoint = CheckpointType.SHORTLIST_REVIEW
         await self._ctx.emit(
             snapshot,
@@ -221,7 +223,9 @@ class DiscoveryWorkflow:
             message,
             checkpoint=checkpoint,
             artifact_type=ArtifactType.SHORTLIST,
-            data={"papers": [p.model_dump(mode="json") for p in shortlist]},
+            data={
+                "papers": [p.model_dump(mode="json") for p in snapshot.latest_shortlist]
+            },
         )
         await self._ctx.emit(
             snapshot,
@@ -229,6 +233,10 @@ class DiscoveryWorkflow:
             "Preliminary method extraction table is ready.",
             checkpoint=checkpoint,
             artifact_type=ArtifactType.PRELIMINARY_METHOD_TABLE,
-            data={"rows": [r.model_dump(mode="json") for r in rows]},
+            data={
+                "rows": [
+                    r.model_dump(mode="json") for r in snapshot.preliminary_method_table
+                ]
+            },
         )
         await self._ctx.emit_interrupt(snapshot)

@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from models.analysis import EvidenceQuote, PaperAnalysis
+from models.analysis import EvidenceQuote, PaperExtraction
 from models.papers import CuratedPaper
 from prompts.analysis import build_paper_analyzer_user_prompt
 from services.analysis_service import AnalysisService
@@ -64,8 +64,7 @@ class AnalysisGroundingTests(unittest.TestCase):
     def test_invented_terms_and_quotes_do_not_survive_analysis(self):
         class Router:
             async def generate_structured(self, **_):
-                return PaperAnalysis(
-                    paper_id="x",
+                return PaperExtraction(
                     datasets=["Cora", "ImageNet"],
                     evidence=[
                         EvidenceQuote(supports="s", quote="We test on Cora only."),

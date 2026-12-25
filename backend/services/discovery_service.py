@@ -91,7 +91,10 @@ class DiscoveryService:
     ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
         candidates = await self._fetch_candidates(interpretation, steering)
         batch = await self._curate(topic, interpretation, steering, candidates)
-        return self._finalize_shortlist(candidates, batch)
+        shortlist, rows = self._finalize_shortlist(candidates, batch)
+        if not shortlist:
+            raise DiscoveryError("Curation picked none of the candidate papers.")
+        return shortlist, rows
 
     async def _fetch_candidates(
         self, interpretation: SearchInterpretation, steering: SteeringPreferences

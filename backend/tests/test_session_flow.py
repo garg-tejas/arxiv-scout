@@ -7,9 +7,10 @@ from pathlib import Path
 
 import httpx
 
-from models.analysis import PaperAnalysis
+from integrations.arxiv import parse_feed
+from models.analysis import PaperExtraction
 from models.discovery import CurationBatchResult
-from models.enums import ReviewVerdict
+from models.enums import ArtifactType, ReviewVerdict
 from models.session import SearchInterpretation
 from models.survey import (
     SectionReviewResult,
@@ -123,6 +124,7 @@ class FullSessionTests(SessionFlowCase):
         )
         asked = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
         self.assertEqual(asked.json()["current_checkpoint"], "analysis_selection")
+        self.assertEqual(asked.json()["analysis_paper_cap"], 3)
 
         picked = await h.post(
             f"/sessions/{sid}/analysis/start", {"paper_ids": SHORTLIST_IDS[:2]}
@@ -143,7 +145,7 @@ class FullSessionTests(SessionFlowCase):
 
     async def test_arxiv_and_citation_outages_degrade_instead_of_failing(self):
         h = self.h
-        h.arxiv.fail = True
+        h.arxiv.error = httpx.ConnectError("arxiv down")
         h.scholar.fail_context_for = {"p0"}
         sid = await h.to_analysed()
         snapshot = await h.snapshot(sid)
@@ -152,7 +154,7 @@ class FullSessionTests(SessionFlowCase):
 
     async def test_every_paper_failing_is_an_error_that_can_be_retried(self):
         h = self.h
-        h.llm.fail_schemas = {PaperAnalysis}
+        h.llm.fail_schemas = {PaperExtraction}
         sid = await h.to_shortlist()
         await h.client.put(
             f"/sessions/{sid}/discovery/approved-papers", json={"paper_ids": ["p0"]}
@@ -305,7 +307,7 @@ class PreservedWorkTests(SessionFlowCase):
         h = self.h
         sid = await h.to_analysed()
         first = await h.snapshot(sid)
-        h.llm.fail_schemas = {PaperAnalysis}
+        h.llm.fail_schemas = {PaperExtraction}
         failed = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
         self.assertEqual(failed.status_code, 502)
         after = await h.snapshot(sid)
@@ -372,6 +374,46 @@ class DiscoveryResilienceTests(SessionFlowCase):
         self.assertEqual(snapshot["current_checkpoint"], "topic_confirmation")
         self.assertNotIn(CurationBatchResult.__name__, h.llm.calls)
 
+    async def test_curation_without_usable_picks_is_an_error_not_an_empty_shortlist(
+        self,
+    ):
+        h = self.h
+        for picks in ([], ["invented"]):
+            h.llm.picks = picks
+            snapshot = await h.snapshot(await h.to_shortlist())
+            self.assertEqual(snapshot["status"], "error")
+            self.assertEqual(snapshot["allowed_actions"], ["confirm_topic"])
+
+    async def test_an_unreadable_arxiv_reply_falls_back_to_semantic_scholar(self):
+        h = self.h
+
+        async def html_page(arxiv_ids):
+            return parse_feed("<html><p>Down for maintenance<br></html>")
+
+        h.arxiv.resolve_metadata = html_page
+        snapshot = await h.snapshot(await h.to_shortlist())
+        self.assertEqual(snapshot["current_checkpoint"], "shortlist_review")
+        self.assertEqual(snapshot["latest_shortlist"][0]["title"], "Scholar title p0")
+
+    async def test_a_lost_event_after_the_save_keeps_the_shortlist_actionable(self):
+        h = self.h
+        publish = h.container.streams.publish
+
+        async def lossy(event):
+            if event.artifact_type == ArtifactType.SHORTLIST:
+                raise RuntimeError("event write failed")
+            return await publish(event)
+
+        h.container.streams.publish = lossy
+        with self.assertRaises(RuntimeError):
+            await h.to_shortlist()
+        [(sid,)] = await h.container.database.connection.execute_fetchall(
+            "SELECT session_id FROM sessions"
+        )
+        snapshot = await h.snapshot(sid)
+        self.assertEqual(snapshot["status"], "waiting_for_input")
+        self.assertIn("start_analysis", snapshot["allowed_actions"])
+
 
 class StoredSessionTests(SessionFlowCase):
     async def _insert(self, sid: str, snapshot_json: str, expires_at: str = "2999"):
@@ -420,6 +462,10 @@ class StreamTests(SessionFlowCase):
             f"/sessions/{sid}/discovery/approved-papers", json={"paper_ids": ["p0"]}
         )
         self.assertGreater(await next_id(), stored[-1])
+
+    async def test_publishing_without_listeners_keeps_nothing_in_memory(self):
+        await self.h.to_shortlist()
+        self.assertEqual(len(self.h.container.streams._subscribers), 0)
 
 
 class SurveyBehaviourTests(SessionFlowCase):
@@ -559,11 +605,44 @@ class SurveyBehaviourTests(SessionFlowCase):
             self.assertEqual(failed.status_code, 502)
             snapshot = await h.snapshot(sid)
             self.assertEqual(snapshot["status"], "error")
-            self.assertEqual(snapshot["allowed_actions"], ["start_survey"])
+            self.assertEqual(
+                snapshot["allowed_actions"], ["start_survey", "start_analysis"]
+            )
         h.llm.fail_schemas = set()
         self.assertEqual(
             (await self._start(sid))["current_checkpoint"], "survey_review"
         )
+
+    async def test_papers_can_be_analyzed_again_from_the_brief_checkpoint(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await h.post(f"/sessions/{sid}/survey/start", {})
+        h.llm.fail_schemas = {PaperExtraction}
+        await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        failed = await h.snapshot(sid)
+        self.assertEqual(failed["current_phase"], "survey")
+        self.assertEqual(failed["current_checkpoint"], "survey_brief")
+
+        h.llm.fail_schemas = set()
+        again = await h.post(f"/sessions/{sid}/analysis/start", {"paper_ids": []})
+        self.assertEqual(again.status_code, 200)
+
+    async def test_two_notes_for_one_section_both_reach_the_writer(self):
+        h = self.h
+        sid = await h.to_analysed()
+        await self._start(sid)
+        await h.post(
+            f"/sessions/{sid}/survey/revise",
+            {
+                "revisions": [
+                    {"section_id": "alpha", "feedback": "shorter"},
+                    {"section_id": "alpha", "feedback": "name the datasets"},
+                ]
+            },
+        )
+        feedback = h.llm.payloads(SurveySectionDraft)[-1]["revision_feedback"]
+        self.assertIn("shorter", feedback)
+        self.assertIn("name the datasets", feedback)
 
     async def test_failed_revision_keeps_the_survey_under_review(self):
         h = self.h

@@ -64,7 +64,11 @@ class ArxivClient:
 
 
 def parse_feed(xml_text: str) -> dict[str, ArxivMetadata]:
-    root = ET.fromstring(xml_text)
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        # A SyntaxError by type, which callers handling bad data would not expect.
+        raise ValueError("arXiv returned an unreadable feed.") from exc
     papers: dict[str, ArxivMetadata] = {}
     for entry in root.findall("atom:entry", ATOM_NAMESPACE):
         entry_id = _text(entry, "atom:id")

@@ -31,11 +31,9 @@ class AnalysisWorkflow:
         *,
         context: SessionContext,
         pipeline: AnalysisPipeline,
-        paper_cap: int,
     ) -> None:
         self._ctx = context
         self._pipeline = pipeline
-        self._cap = paper_cap
 
     async def start(self, session_id: str, paper_ids: list[str]) -> SessionSnapshot:
         requested = list(dict.fromkeys(p.strip() for p in paper_ids if p.strip()))
@@ -79,13 +77,16 @@ class AnalysisWorkflow:
                 raise SessionTransitionError(
                     "At least one approved paper is required before analysis can start."
                 )
-            if len(snapshot.approved_papers) <= self._cap:
+            if len(snapshot.approved_papers) <= snapshot.analysis_paper_cap:
                 return None
             transitions.wait_for_input(
                 snapshot,
                 phase=PhaseType.ANALYSIS,
                 checkpoint=CheckpointType.ANALYSIS_SELECTION,
-                message=f"Select up to {self._cap} approved papers to analyze.",
+                message=(
+                    f"Select up to {snapshot.analysis_paper_cap} approved papers "
+                    "to analyze."
+                ),
                 actions=[AllowedAction.SELECT_ANALYSIS_PAPERS],
             )
             await self._ctx.persist(snapshot)
@@ -100,9 +101,10 @@ class AnalysisWorkflow:
                 "At least one approved paper is required before analysis can start."
             )
         ids = requested or list(snapshot.approved_papers)
-        if len(ids) > self._cap:
+        cap = snapshot.analysis_paper_cap
+        if len(ids) > cap:
             raise SessionTransitionError(
-                f"Analysis accepts at most {self._cap} paper IDs per run."
+                f"Analysis accepts at most {cap} paper IDs per run."
             )
         outside = [pid for pid in ids if pid not in snapshot.approved_papers]
         if outside:

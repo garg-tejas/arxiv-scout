@@ -27,9 +27,9 @@ class EvidenceQuote(BaseModel):
     quote: str
 
 
-class PaperAnalysis(BaseModel):
-    paper_id: str
-    analysis_quality: AnalysisQuality = AnalysisQuality.ABSTRACT_ONLY
+class PaperExtraction(BaseModel):
+    """What the model is asked to return for one paper."""
+
     core_claim: str | None = None
     methodology: list[str] = Field(default_factory=list)
     datasets: list[str] = Field(default_factory=list)
@@ -39,6 +39,13 @@ class PaperAnalysis(BaseModel):
     explicit_citations: list[str] = Field(default_factory=list)
     # Only quotes found verbatim in the supplied text are kept.
     evidence: list[EvidenceQuote] = Field(default_factory=list)
+
+
+class PaperAnalysis(PaperExtraction):
+    """An extraction after the checks, with the fields that only code may set."""
+
+    paper_id: str
+    analysis_quality: AnalysisQuality = AnalysisQuality.ABSTRACT_ONLY
     rejected_quotes: int = 0
     # Datasets, metrics and benchmarks dropped because the text never names them.
     ungrounded_terms: list[str] = Field(default_factory=list)

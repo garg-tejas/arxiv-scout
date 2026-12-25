@@ -13,7 +13,8 @@ class RevisionService:
             feedback = item.feedback.strip()
             if not section_id or not feedback:
                 continue
-            revisions[section_id] = feedback
+            earlier = revisions.get(section_id)
+            revisions[section_id] = f"{earlier}\n{feedback}" if earlier else feedback
         if not revisions:
             raise ValueError("At least one section revision with feedback is required.")
         return revisions

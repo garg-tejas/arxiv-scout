@@ -14,7 +14,7 @@ from app.config import Settings
 from app.container import Container, assemble
 from app.main import create_app
 from integrations.arxiv import ArxivMetadata
-from models.analysis import EvidenceQuote, PaperAnalysis
+from models.analysis import EvidenceQuote, PaperExtraction
 from models.discovery import (
     CuratedCandidateAssessment,
     CurationBatchResult,
@@ -68,13 +68,13 @@ class FakeScholar:
 
 class FakeArxiv:
     def __init__(self) -> None:
-        self.fail = False
+        self.error: Exception | None = None
         self.calls: list[list[str]] = []
 
     async def resolve_metadata(self, arxiv_ids: list[str]) -> dict[str, ArxivMetadata]:
         self.calls.append(list(arxiv_ids))
-        if self.fail:
-            raise httpx.ConnectError("arxiv down")
+        if self.error is not None:
+            raise self.error
         return {
             aid: ArxivMetadata(
                 arxiv_id=aid,
@@ -103,6 +103,7 @@ class FakeLLM:
 
     def __init__(self) -> None:
         self.themes = ["alpha", "beta"]
+        self.picks = SHORTLIST_IDS
         self.verdict = ReviewVerdict.ACCEPT
         self.unsupported_claims: list[str] = []
         self.citation: str | None = None
@@ -122,7 +123,7 @@ class FakeLLM:
         if self.gate is not None and schema_type is self.gated_schema:
             await self.gate.wait()
         if schema_type in self.fail_schemas or (
-            schema_type is PaperAnalysis
+            schema_type is PaperExtraction
             and self.fail_prompt_containing
             and self.fail_prompt_containing in user_prompt
         ):
@@ -158,12 +159,11 @@ class FakeLLM:
                         model_type="GNN",
                         dataset="cora",
                     )
-                    for i, pid in enumerate(SHORTLIST_IDS)
+                    for i, pid in enumerate(self.picks)
                 ]
             )
-        if schema_type is PaperAnalysis:
-            return PaperAnalysis(
-                paper_id="ignored",
+        if schema_type is PaperExtraction:
+            return PaperExtraction(
                 core_claim="A fixture claim.",
                 methodology=["message passing over graphs"],
                 datasets=["cora"],

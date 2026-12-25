@@ -154,14 +154,6 @@ def fail(snapshot: SessionSnapshot) -> None:
     snapshot.pending_interrupt = resume.pending_interrupt
     snapshot.allowed_actions = list(resume.allowed_actions)
     snapshot.resume_point = None
-    if (
-        snapshot.current_phase == PhaseType.SURVEY
-        and snapshot.final_survey_document is None
-        and snapshot.analysis_summary.completed
-    ):
-        snapshot.current_checkpoint = CheckpointType.NONE
-        snapshot.pending_interrupt = None
-        snapshot.allowed_actions = [AllowedAction.START_SURVEY]
     # Steps replace results only when they succeed, so what was ready still is.
     failed = {a.value for a in ARTIFACTS_BY_PHASE.get(snapshot.current_phase, ())}
     for name, status in snapshot.artifact_status.items():
@@ -171,8 +163,10 @@ def fail(snapshot: SessionSnapshot) -> None:
             snapshot.artifact_status[name] = ArtifactStatusValue.READY
         elif name in failed:
             snapshot.artifact_status[name] = ArtifactStatusValue.FAILED
-    # A failed new topic leaves a later phase's work in place, so stay on it.
-    if snapshot.current_phase == PhaseType.DISCOVERY and resume.phase != PhaseType.NONE:
+    # Going back a phase and failing leaves the later phase's work in place, so stay
+    # on it.
+    phases = [PhaseType.NONE, *ARTIFACTS_BY_PHASE]
+    if phases.index(resume.phase) > phases.index(snapshot.current_phase):
         snapshot.current_phase = resume.phase
 
 

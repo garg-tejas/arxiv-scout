@@ -1,7 +1,6 @@
 import unittest
 
 from models.enums import (
-    AllowedAction,
     ArtifactStatusValue,
     ArtifactType,
     CheckpointType,
@@ -75,13 +74,6 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(snapshot.topic, "new topic")
         self.assertEqual(snapshot.approved_paper_details, [])
         self.assertFalse(snapshot.analysis_summary.completed)
-
-    def test_failed_survey_without_a_document_offers_a_restart(self):
-        snapshot = at_shortlist_review()
-        snapshot.analysis_summary.completed = True
-        transitions.begin(snapshot, PhaseType.SURVEY)
-        transitions.fail(snapshot)
-        self.assertEqual(snapshot.allowed_actions, [AllowedAction.START_SURVEY])
 
 
 if __name__ == "__main__":

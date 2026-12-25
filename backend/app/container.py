@@ -125,6 +125,7 @@ def assemble(
         streams=streams,
         budget=budget,
         ttl_days=settings.session_ttl_days,
+        analysis_paper_cap=settings.analysis_paper_cap,
     )
     artifacts = ArtifactService()
     discovery_service = DiscoveryService(
@@ -153,11 +154,7 @@ def assemble(
         context=context,
         artifacts=artifacts,
         discovery=DiscoveryWorkflow(context=context, service=discovery_service),
-        analysis=AnalysisWorkflow(
-            context=context,
-            pipeline=analysis_pipeline,
-            paper_cap=settings.analysis_paper_cap,
-        ),
+        analysis=AnalysisWorkflow(context=context, pipeline=analysis_pipeline),
         survey=SurveyWorkflow(
             context=context, pipeline=survey_pipeline, revisions=RevisionService()
         ),

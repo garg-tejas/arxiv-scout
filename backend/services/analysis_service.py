@@ -7,7 +7,7 @@ import httpx
 
 from integrations.firecrawl import FirecrawlClient
 from integrations.llm import LLMRouter
-from models.analysis import PaperAnalysis, SourceCoverage
+from models.analysis import PaperAnalysis, PaperExtraction, SourceCoverage
 from models.enums import AnalysisQuality, LLMRole
 from models.papers import CuratedPaper
 from prompts.analysis import (
@@ -63,7 +63,7 @@ class AnalysisService:
         )
 
         paper_metadata_json = json.dumps(self._build_paper_metadata(paper), indent=2)
-        analysis = await self.llm_router.generate_structured(
+        extraction = await self.llm_router.generate_structured(
             role=LLMRole.PAPER_ANALYZER,
             system_prompt=PAPER_ANALYZER_SYSTEM_PROMPT,
             user_prompt=build_paper_analyzer_user_prompt(
@@ -71,12 +71,14 @@ class AnalysisService:
                 quality=quality.value,
                 truncated_text=truncated_text,
             ),
-            schema_type=PaperAnalysis,
+            schema_type=PaperExtraction,
         )
-        analysis.paper_id = paper.paper_id
-        analysis.analysis_quality = quality
-        # Coverage comes from the actual prompt input, never generated metadata.
-        analysis.source_coverage = SourceCoverage(**source_coverage)
+        analysis = PaperAnalysis(
+            **extraction.model_dump(),
+            paper_id=paper.paper_id,
+            analysis_quality=quality,
+            source_coverage=SourceCoverage(**source_coverage),
+        )
         analysis.methodology = dedupe_strings(analysis.methodology, limit=4)
         analysis.limitations = dedupe_strings(analysis.limitations, limit=4)
         analysis.explicit_citations = dedupe_strings(

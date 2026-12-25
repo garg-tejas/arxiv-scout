@@ -162,7 +162,11 @@ class SurveyWorkflow:
                 phase=PhaseType.SURVEY,
                 checkpoint=CheckpointType.SURVEY_BRIEF,
                 message=transitions.SURVEY_BRIEF_MESSAGE,
-                actions=transitions.SURVEY_BRIEF_ACTIONS,
+                # Papers that failed analysis can still be retried from here.
+                actions=[
+                    *transitions.SURVEY_BRIEF_ACTIONS,
+                    AllowedAction.START_ANALYSIS,
+                ],
             )
             await self._ctx.persist(snapshot)
         await self._ctx.emit_interrupt(snapshot)

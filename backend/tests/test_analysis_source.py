@@ -89,8 +89,8 @@ class SourceCoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_analysis_source("text", "complete_verified_paper")
 
-    def test_service_overrides_model_coverage_with_actual_input(self):
-        from models.analysis import PaperAnalysis
+    def test_identity_and_coverage_come_from_code_and_not_the_model(self):
+        from models.analysis import PaperExtraction
         from models.papers import CuratedPaper
         from services.analysis_service import AnalysisService
 
@@ -100,7 +100,7 @@ class SourceCoverageTests(unittest.TestCase):
 
         class FakeRouter:
             async def generate_structured(self, **kwargs):
-                return PaperAnalysis(paper_id="invented", core_claim="A fixture claim.")
+                return PaperExtraction(core_claim="A fixture claim.")
 
         result = asyncio.run(
             AnalysisService(
@@ -118,7 +118,7 @@ class SourceCoverageTests(unittest.TestCase):
         )
 
     def test_fetched_long_text_is_disclosed_as_a_capped_input(self):
-        from models.analysis import PaperAnalysis
+        from models.analysis import PaperExtraction
         from models.papers import CuratedPaper
         from services.analysis_service import AnalysisService
 
@@ -129,7 +129,7 @@ class SourceCoverageTests(unittest.TestCase):
         class FakeRouter:
             async def generate_structured(self, **kwargs):
                 self.prompt = kwargs["user_prompt"]
-                return PaperAnalysis(paper_id="fixture")
+                return PaperExtraction()
 
         router = FakeRouter()
         result = asyncio.run(
@@ -150,7 +150,7 @@ class SourceCoverageTests(unittest.TestCase):
     def test_failed_fetch_falls_back_to_the_abstract(self):
         import httpx
 
-        from models.analysis import PaperAnalysis
+        from models.analysis import PaperExtraction
         from models.papers import CuratedPaper
         from services.analysis_service import AnalysisService
 
@@ -160,7 +160,7 @@ class SourceCoverageTests(unittest.TestCase):
 
         class FakeRouter:
             async def generate_structured(self, **kwargs):
-                return PaperAnalysis(paper_id="fixture")
+                return PaperExtraction()
 
         service = AnalysisService(
             firecrawl_client=BrokenFetch(), llm_router=FakeRouter()

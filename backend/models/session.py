@@ -59,6 +59,8 @@ class SessionSnapshot(BaseModel):
     steering_preferences: SteeringPreferences = Field(
         default_factory=SteeringPreferences
     )
+    # Most papers one analysis run accepts; set from the settings on every load.
+    analysis_paper_cap: int = 0
     approved_papers: list[str] = Field(default_factory=list)
     approved_paper_details: list[CuratedPaper] = Field(default_factory=list)
     latest_shortlist: list[CuratedPaper] = Field(default_factory=list)

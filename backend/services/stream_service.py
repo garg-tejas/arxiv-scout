@@ -16,7 +16,7 @@ class StreamService:
 
     async def publish(self, event: StreamEvent) -> StreamEvent:
         stored_event = await self.session_store.append_event(event)
-        for queue in list(self._subscribers[event.session_id]):
+        for queue in list(self._subscribers.get(event.session_id, ())):
             queue.put_nowait(stored_event)
         return stored_event
 

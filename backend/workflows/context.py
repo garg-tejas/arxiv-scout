@@ -44,11 +44,13 @@ class SessionContext:
         streams: StreamService,
         budget: UsageBudget,
         ttl_days: int,
+        analysis_paper_cap: int,
     ) -> None:
         self.store = store
         self.streams = streams
         self.budget = budget
         self.ttl_days = ttl_days
+        self.analysis_paper_cap = analysis_paper_cap
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -57,6 +59,7 @@ class SessionContext:
         snapshot = await self.store.get_session_snapshot(session_id)
         if snapshot is None:
             raise SessionNotFoundError(f"Session {session_id} was not found.")
+        snapshot.analysis_paper_cap = self.analysis_paper_cap
         return snapshot
 
     async def persist(self, snapshot: SessionSnapshot) -> None:
