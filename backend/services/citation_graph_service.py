@@ -140,6 +140,19 @@ def assemble_graph(
     cite_edges: EdgeStore = {}
     direct_extensions: EdgeStore = {}
 
+    def link_extension(citer: str, cited: str) -> None:
+        """Seen from either paper: one side's citation data can be incomplete."""
+        if _cites_forward_in_time(seeds[citer], seeds[cited]) and has_method_overlap(
+            analysis_by_id.get(citer), analysis_by_id.get(cited)
+        ):
+            _add_edge(
+                direct_extensions,
+                citer,
+                cited,
+                CitationEdgeType.EXTENDS,
+                EvidenceLevel.DIRECT,
+            )
+
     for seed_id, payload in contexts_by_seed.items():
         for reference in payload.get("references") or []:
             ref_id = reference.get("paperId")
@@ -153,19 +166,7 @@ def assemble_graph(
                     CitationEdgeType.CITES,
                     EvidenceLevel.DIRECT,
                 )
-                if _is_direct_extension(
-                    seeds[seed_id],
-                    seeds[ref_id],
-                    analysis_by_id.get(seed_id),
-                    analysis_by_id.get(ref_id),
-                ):
-                    _add_edge(
-                        direct_extensions,
-                        seed_id,
-                        ref_id,
-                        CitationEdgeType.EXTENDS,
-                        EvidenceLevel.DIRECT,
-                    )
+                link_extension(seed_id, ref_id)
                 continue
             candidate = _candidate(candidates, reference)
             candidate.referenced_by.add(seed_id)
@@ -184,6 +185,7 @@ def assemble_graph(
                     CitationEdgeType.CITED_BY,
                     EvidenceLevel.DIRECT,
                 )
+                link_extension(citing_id, seed_id)
                 continue
             candidate = _candidate(candidates, citation)
             candidate.cites.add(seed_id)
@@ -282,17 +284,6 @@ def _method_terms(methodology: list[str]) -> set[str]:
         for term in _TERM.findall(line.lower())
         if len(term) > 3 and term not in _STOPWORDS
     }
-
-
-def _is_direct_extension(
-    citing: CuratedPaper,
-    cited: CuratedPaper,
-    citing_analysis: PaperAnalysis | None,
-    cited_analysis: PaperAnalysis | None,
-) -> bool:
-    return _cites_forward_in_time(citing, cited) and has_method_overlap(
-        citing_analysis, cited_analysis
-    )
 
 
 def _cites_forward_in_time(citing: CuratedPaper, cited: CuratedPaper) -> bool:

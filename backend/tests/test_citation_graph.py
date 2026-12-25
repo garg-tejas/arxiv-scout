@@ -63,6 +63,18 @@ class DirectExtensionTests(unittest.TestCase):
             edges(graph, CitationEdgeType.CITES), {("new", "old", EvidenceLevel.DIRECT)}
         )
 
+    def test_a_citation_listed_only_by_the_cited_paper_still_extends(self):
+        cora = {"datasets": ["cora"]}
+        graph = assemble_graph(
+            [paper("new", 2022), paper("old", 2020)],
+            [analysis("new", **cora), analysis("old", **cora)],
+            {"new": {}, "old": {"citations": [ref("new")]}},
+        )
+        self.assertEqual(
+            edges(graph, CitationEdgeType.EXTENDS),
+            {("new", "old", EvidenceLevel.DIRECT)},
+        )
+
     def test_unrelated_papers_that_cite_each_other_do_not_extend(self):
         graph = self.build(
             new=analysis("new", datasets=["a"], methodology=["graph attention"]),
