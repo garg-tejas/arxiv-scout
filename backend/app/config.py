@@ -10,7 +10,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "ArXiv Literature Scout"
-    debug: bool = False
     session_ttl_days: int = 7
     sse_heartbeat_seconds: int = 15
     database_path: Path = (
