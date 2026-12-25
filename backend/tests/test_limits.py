@@ -5,11 +5,11 @@ from pathlib import Path
 from starlette.requests import Request
 
 from app.rate_limit import RateLimiter, client_address
-from integrations.llm import LLMError, LLMRouter
+from integrations.llm import LLMError
 from models.enums import LLMRole
 from persistence.usage_store import BudgetExceededError, UsageBudget
 from tests.support import Harness
-from tests.test_llm_router import Answer, ScriptedPrimary, Secondary
+from tests.test_llm_router import Answer, ScriptedClient, router
 
 
 def request(forwarded: str | None = None) -> Request:
@@ -88,18 +88,13 @@ class UsageBudgetTests(LimitCase):
         h = await self.harness()
         budget = h.container.context.budget
 
-        class Silent(ScriptedPrimary):
+        class Silent(ScriptedClient):
             async def complete(self, **kwargs):
                 completion = await super().complete(**kwargs)
                 completion.total_tokens = 5000
                 return completion
 
-        llm = LLMRouter(
-            primary_client=Silent([""]),
-            secondary_client=Secondary(),
-            max_retries=0,
-            budget=budget,
-        )
+        llm = router(Silent([""]), max_retries=0, budget=budget)
         with self.assertRaises(LLMError):
             await llm.generate_structured(
                 role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
@@ -110,19 +105,14 @@ class UsageBudgetTests(LimitCase):
         h = await self.harness()
         budget = UsageBudget(h.container.database, daily_token_limit=100)
 
-        class Metered(ScriptedPrimary):
+        class Metered(ScriptedClient):
             async def complete(self, **kwargs):
                 completion = await super().complete(**kwargs)
                 completion.total_tokens = 60
                 return completion
 
         client = Metered(['{"value": 1}'])
-        llm = LLMRouter(
-            primary_client=client,
-            secondary_client=Secondary(),
-            max_retries=0,
-            budget=budget,
-        )
+        llm = router(client, max_retries=0, budget=budget)
 
         async def ask():
             await llm.generate_structured(
@@ -137,7 +127,3 @@ class UsageBudgetTests(LimitCase):
         self.assertEqual(len(client.prompts), 2)
         reopened = UsageBudget(h.container.database, daily_token_limit=100)
         self.assertEqual(await reopened.tokens_today(), 120)
-
-
-if __name__ == "__main__":
-    unittest.main()

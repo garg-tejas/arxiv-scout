@@ -21,7 +21,3 @@ class RouteProblemTests(unittest.TestCase):
         self.assertIsNone(route_problem("org/model", LISTING))
         self.assertIn("gone does not serve", route_problem("org/model:gone", LISTING))
         self.assertIn("not on the router", route_problem("org/other:alive", LISTING))
-
-
-if __name__ == "__main__":
-    unittest.main()

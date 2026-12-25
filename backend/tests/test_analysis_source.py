@@ -2,6 +2,13 @@ import asyncio
 import hashlib
 import unittest
 
+import httpx
+from pydantic import ValidationError
+
+from models.analysis import PaperExtraction
+from models.papers import CuratedPaper
+from models.survey import StartSurveyRequest, SurveyRevisionRequestItem
+from services.analysis_service import AnalysisService
 from services.analysis_source import prepare_analysis_source, split_sections
 
 
@@ -82,18 +89,7 @@ class SourceCoverageTests(unittest.TestCase):
         self.assertFalse(coverage["truncated"])
         self.assertEqual(coverage["source_characters"], coverage["provided_characters"])
 
-    def test_invalid_limits_and_kinds_fail(self):
-        for limit in (0, -1, True, 0.5):
-            with self.assertRaises(ValueError):
-                prepare_analysis_source("text", "fetched_text", limit)
-        with self.assertRaises(ValueError):
-            prepare_analysis_source("text", "complete_verified_paper")
-
     def test_identity_and_coverage_come_from_code_and_not_the_model(self):
-        from models.analysis import PaperExtraction
-        from models.papers import CuratedPaper
-        from services.analysis_service import AnalysisService
-
         class NoFetch:
             async def fetch_paper(self, url):
                 raise AssertionError("No source URL exists; do not fetch")
@@ -118,10 +114,6 @@ class SourceCoverageTests(unittest.TestCase):
         )
 
     def test_fetched_long_text_is_disclosed_as_a_capped_input(self):
-        from models.analysis import PaperExtraction
-        from models.papers import CuratedPaper
-        from services.analysis_service import AnalysisService
-
         class FakeFetch:
             async def fetch_paper(self, url):
                 return {"markdown": "abstract introduction methods results " * 1000}
@@ -148,12 +140,6 @@ class SourceCoverageTests(unittest.TestCase):
         )
 
     def test_failed_fetch_falls_back_to_the_abstract(self):
-        import httpx
-
-        from models.analysis import PaperExtraction
-        from models.papers import CuratedPaper
-        from services.analysis_service import AnalysisService
-
         class BrokenFetch:
             async def fetch_paper(self, url):
                 raise httpx.ConnectError("unreachable")
@@ -171,15 +157,7 @@ class SourceCoverageTests(unittest.TestCase):
         self.assertEqual(result.source_coverage.source_kind, "title_abstract")
 
     def test_oversized_survey_inputs_are_rejected(self):
-        from pydantic import ValidationError
-
-        from models.survey import StartSurveyRequest, SurveyRevisionRequestItem
-
         with self.assertRaises(ValidationError):
             StartSurveyRequest(brief={"angle": "x" * 5000})
         with self.assertRaises(ValidationError):
             SurveyRevisionRequestItem(section_id="s", feedback="x" * 2001)
-
-
-if __name__ == "__main__":
-    unittest.main()

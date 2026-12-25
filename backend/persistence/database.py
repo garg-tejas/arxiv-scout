@@ -49,8 +49,6 @@ class DatabaseManager:
                 calls INTEGER NOT NULL,
                 tokens INTEGER NOT NULL
             );
-
-            DROP TABLE IF EXISTS graph_checkpoints;
             """
         )
         await self.connection.commit()

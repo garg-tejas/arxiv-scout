@@ -73,10 +73,6 @@ class AnalysisWorkflow:
         """Over the cap with no selection: ask the user to pick; otherwise None."""
         async with self._ctx.locked(session_id) as snapshot:
             transitions.require_action(snapshot, *ANALYSIS_ACTIONS)
-            if not snapshot.approved_papers:
-                raise SessionTransitionError(
-                    "At least one approved paper is required before analysis can start."
-                )
             if len(snapshot.approved_papers) <= snapshot.analysis_paper_cap:
                 return None
             transitions.wait_for_input(
@@ -112,11 +108,6 @@ class AnalysisWorkflow:
                 f"Selected paper IDs are not in the approved set: {', '.join(outside)}"
             )
         details = {p.paper_id: p for p in snapshot.approved_paper_details}
-        missing = [pid for pid in ids if pid not in details]
-        if missing:
-            raise SessionTransitionError(
-                f"Missing metadata for approved paper(s): {', '.join(missing)}"
-            )
         return [details[pid] for pid in ids]
 
     @staticmethod
@@ -135,7 +126,6 @@ class AnalysisWorkflow:
                 if a.analysis_quality != AnalysisQuality.FULL_TEXT
             ],
             failed_paper_ids=result.failed_paper_ids,
-            comparison_row_count=len(result.comparison_table),
             retained_context_node_count=len(graph.context_nodes),
             lineage_path_count=len(graph.lineage_paths),
             citation_graph_summary=graph.narrative_summary,

@@ -41,10 +41,6 @@ class Section:
 
 
 def prepare_analysis_source(text: str, kind: str, limit: int = 18000):
-    if kind not in ("fetched_text", "title_abstract"):
-        raise ValueError("Unsupported source kind")
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-        raise ValueError("Source limit must be a positive integer")
     normalized = normalize_source(text)
     if len(normalized) <= limit:
         provided, selection = normalized, "complete"

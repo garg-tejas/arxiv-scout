@@ -17,20 +17,10 @@ from workflows import transitions
 from workflows.context import SessionContext
 from workflows.errors import SessionTransitionError
 
-ALL_ARTIFACTS = (
-    *transitions.DISCOVERY_ARTIFACTS,
-    *transitions.ANALYSIS_ARTIFACTS,
-    *transitions.SURVEY_ARTIFACTS,
-)
 SHORTLIST_ARTIFACTS = (
     ArtifactType.SHORTLIST,
     ArtifactType.PRELIMINARY_METHOD_TABLE,
 )
-
-
-def _require_interpretation(snapshot: SessionSnapshot) -> None:
-    if snapshot.search_interpretation is None:
-        raise SessionTransitionError("Session has no interpreted topic.")
 
 
 class DiscoveryWorkflow:
@@ -49,7 +39,7 @@ class DiscoveryWorkflow:
             session_id,
             PhaseType.DISCOVERY,
             validate=validate,
-            pending=ALL_ARTIFACTS,
+            pending=ArtifactType,
         )
         await self._ctx.emit(
             snapshot,
@@ -92,7 +82,6 @@ class DiscoveryWorkflow:
             session_id,
             PhaseType.DISCOVERY,
             actions=[AllowedAction.CONFIRM_TOPIC],
-            validate=_require_interpretation,
             pending=SHORTLIST_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -114,8 +103,7 @@ class DiscoveryWorkflow:
     async def nudge(self, session_id: str, text: str) -> SessionSnapshot:
         nudge_text = collapse_whitespace(text)
 
-        def validate(snapshot: SessionSnapshot) -> None:
-            _require_interpretation(snapshot)
+        def validate(_: SessionSnapshot) -> None:
             if not nudge_text:
                 raise SessionTransitionError("Nudge text cannot be empty.")
 

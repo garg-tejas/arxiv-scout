@@ -198,7 +198,3 @@ class InferredExtensionTests(unittest.TestCase):
         self.assertEqual(len(graph.seed_nodes), 2)
         self.assertEqual(graph.edges, [])
         self.assertIn("No strong citation lineage", graph.narrative_summary)
-
-
-if __name__ == "__main__":
-    unittest.main()

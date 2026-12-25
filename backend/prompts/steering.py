@@ -44,7 +44,6 @@ Do NOT:
 
 
 def build_steering_user_prompt(current_preferences_json: str, nudge_text: str) -> str:
-    """Build the user prompt for steering preference merging."""
     return f"""\
 Current steering preferences:
 {current_preferences_json}

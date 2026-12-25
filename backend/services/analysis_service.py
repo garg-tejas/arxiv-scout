@@ -100,9 +100,7 @@ class AnalysisService:
         if not payload:
             return None
 
-        markdown = (
-            payload.get("markdown") or payload.get("content") or payload.get("text")
-        )
+        markdown = payload.get("markdown")
         if isinstance(markdown, str):
             return markdown.strip()
         return None

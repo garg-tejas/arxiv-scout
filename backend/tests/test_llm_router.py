@@ -1,35 +1,35 @@
 import asyncio
+import json
 import unittest
 
+import httpx
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from integrations.llm import (
+    ChatClient,
     LLMCompletion,
     LLMError,
     LLMRouter,
-    PrimaryHFChatClient,
-    SecondaryHFChatClient,
     StructuredLLMError,
 )
-from models.enums import LLMProvider, LLMRole
+from models.enums import LLMRole
 
 
 class Answer(BaseModel):
     value: int
 
 
-class ScriptedPrimary(PrimaryHFChatClient):
+class ScriptedClient(ChatClient):
     def __init__(self, replies: list[str], *, delay: float = 0.0) -> None:
-        super().__init__(
-            base_url="http://x", api_key="k", default_model="primary", timeout_seconds=1
-        )
+        super().__init__(base_url="http://x", api_key="k", timeout_seconds=1)
         self.replies = list(replies)
         self.prompts: list[str] = []
         self.delay = delay
         self.running = 0
         self.peak = 0
 
-    async def complete(self, *, messages, model=None, temperature=0.2, **_):
+    async def complete(self, *, messages, **_):
         self.prompts.append(messages[-1].content)
         self.running += 1
         self.peak = max(self.peak, self.running)
@@ -38,30 +38,22 @@ class ScriptedPrimary(PrimaryHFChatClient):
         finally:
             self.running -= 1
         text = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
-        return LLMCompletion(
-            text=text, provider=self.provider, model=model or "m", raw_response={}
-        )
+        return LLMCompletion(text=text)
 
 
-class Secondary(SecondaryHFChatClient):
-    def __init__(self) -> None:
-        super().__init__(
-            base_url="http://x",
-            api_key="k",
-            default_model="secondary",
-            timeout_seconds=1,
-        )
-
-
-def router(primary: ScriptedPrimary, **kwargs) -> LLMRouter:
+def router(client: ScriptedClient, *, max_retries: int = 2, **kwargs) -> LLMRouter:
     return LLMRouter(
-        primary_client=primary, secondary_client=Secondary(), max_retries=2, **kwargs
+        client=client,
+        primary_model="primary",
+        secondary_model="secondary",
+        max_retries=max_retries,
+        **kwargs,
     )
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_json_is_retried_with_the_validation_error(self):
-        primary = ScriptedPrimary(["not json", '{"value": "x"}', '{"value": 3}'])
+        primary = ScriptedClient(["not json", '{"value": "x"}', '{"value": 3}'])
         result = await router(primary).generate_structured(
             role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
         )
@@ -70,24 +62,21 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("failed schema validation", primary.prompts[1])
 
     async def test_gives_up_after_the_retry_budget(self):
-        primary = ScriptedPrimary(["nope"])
+        primary = ScriptedClient(["nope"])
         with self.assertRaises(StructuredLLMError):
             await router(primary).generate_structured(
                 role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
             )
         self.assertEqual(len(primary.prompts), 3)
 
-    async def test_roles_route_to_their_provider(self):
-        llm = router(ScriptedPrimary(["{}"]))
-        self.assertEqual(
-            llm.get_route(LLMRole.SECTION_WRITER).provider, LLMProvider.SECONDARY
-        )
-        self.assertEqual(llm.get_route(LLMRole.SEARCH).provider, LLMProvider.PRIMARY)
-        self.assertEqual(set(llm.role_routes), set(LLMRole))
+    async def test_only_the_section_writer_uses_the_secondary_model(self):
+        models = router(ScriptedClient(["{}"])).role_models
+        self.assertEqual(models.pop(LLMRole.SECTION_WRITER), "secondary")
+        self.assertEqual(set(models.values()), {"primary"})
 
     async def test_a_failed_call_switches_to_the_fallback_model(self):
-        class DeadRoute(ScriptedPrimary):
-            async def complete(self, *, messages, model=None, **kwargs):
+        class DeadRoute(ScriptedClient):
+            async def complete(self, *, messages, model, **kwargs):
                 if model == "primary":
                     raise LLMError("provider gone")
                 return await super().complete(messages=messages, model=model, **kwargs)
@@ -104,7 +93,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             await ask()
 
     async def test_concurrent_calls_are_capped(self):
-        primary = ScriptedPrimary(['{"value": 1}'], delay=0.02)
+        primary = ScriptedClient(['{"value": 1}'], delay=0.02)
         llm = router(primary, max_concurrency=2)
         await asyncio.gather(
             *(
@@ -117,5 +106,47 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(primary.peak, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class ChatClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_schema_is_sent_and_text_and_tokens_are_read_back(self):
+        requests: list[dict] = []
+        contents = ['{"value": 1}', [{"type": "text", "text": '{"value": 2}'}], None]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            message = {"role": "assistant", "content": contents[len(requests) - 1]}
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"index": 0, "message": message}],
+                    "usage": {"total_tokens": 7},
+                },
+            )
+
+        client = ChatClient(
+            base_url="http://llm.test/v1", api_key="k", timeout_seconds=1
+        )
+        client.client = AsyncOpenAI(
+            api_key="k",
+            base_url=client.base_url,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        self.addAsyncCleanup(client.aclose)
+        llm = router(client, max_retries=0)
+        for value in (1, 2):
+            answer = await llm.generate_structured(
+                role=LLMRole.SEARCH,
+                system_prompt="Be brief.",
+                user_prompt="q",
+                schema_type=Answer,
+            )
+            self.assertEqual(answer.value, value)
+        with self.assertRaisesRegex(LLMError, "empty content"):
+            await llm.generate_structured(
+                role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
+            )
+
+        self.assertEqual(requests[0]["model"], "primary")
+        system, user = requests[0]["messages"]
+        self.assertIn('"value"', system["content"])
+        self.assertTrue(system["content"].endswith("Be brief."))
+        self.assertEqual(user, {"role": "user", "content": "q"})

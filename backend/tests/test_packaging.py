@@ -31,7 +31,3 @@ class DockerfileTests(unittest.TestCase):
         packages = config["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"]
         for package in packages:
             self.assertIn(f"COPY {package} ./{package}", self.dockerfile)
-
-
-if __name__ == "__main__":
-    unittest.main()

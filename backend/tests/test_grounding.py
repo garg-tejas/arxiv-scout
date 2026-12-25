@@ -93,7 +93,3 @@ class PromptInjectionTests(unittest.TestCase):
         )
         self.assertEqual(prompt.count("</paper_content>"), 1)
         self.assertTrue(prompt.endswith("</paper_content>"))
-
-
-if __name__ == "__main__":
-    unittest.main()

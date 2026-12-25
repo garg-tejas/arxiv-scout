@@ -5,17 +5,11 @@ Needs no API key. Exits 1 if a configured `model:provider` route is not live.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from app.config import get_settings  # noqa: E402
+from app.config import get_settings
 
 
 def route_problem(route: str, listing: dict[str, Any]) -> str | None:

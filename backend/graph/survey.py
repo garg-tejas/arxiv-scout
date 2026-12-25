@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 
@@ -16,12 +17,6 @@ from services.survey_service import SurveyInputs, SurveyService, section_keys
 MAX_REDRAFTS = 2
 
 
-def merge_sections(
-    current: dict[str, SurveySection], new: dict[str, SurveySection]
-) -> dict[str, SurveySection]:
-    return {**current, **new}
-
-
 class SurveyState(TypedDict, total=False):
     session_id: str
     inputs: SurveyInputs
@@ -29,7 +24,7 @@ class SurveyState(TypedDict, total=False):
     clusters: list[ThemeCluster]
     # Section id -> reader feedback; non-empty means "revise these sections only".
     feedback: dict[str, str]
-    sections: Annotated[dict[str, SurveySection], merge_sections]
+    sections: Annotated[dict[str, SurveySection], operator.or_]
     document: SurveyDocument
 
 
@@ -211,12 +206,7 @@ def _section_task(
 
 def _ordered_sections(state: SurveyState) -> list[SurveySection]:
     """Sections in theme order, whichever order they finished in."""
-    sections = state.get("sections", {})
-    return [
-        sections[cluster.cluster_id]
-        for cluster in state["clusters"]
-        if cluster.cluster_id in sections
-    ]
+    return [state["sections"][cluster.cluster_id] for cluster in state["clusters"]]
 
 
 def _result(state: SurveyState) -> SurveyResult:

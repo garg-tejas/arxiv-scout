@@ -13,10 +13,6 @@ class StartTopicRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=500)
 
 
-class ConfirmTopicRequest(BaseModel):
-    confirmed: bool = True
-
-
 class UpdateApprovedPapersRequest(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
 

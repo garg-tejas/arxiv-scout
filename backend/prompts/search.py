@@ -34,5 +34,4 @@ Do NOT:
 
 
 def build_search_user_prompt(topic: str) -> str:
-    """Build the user prompt for topic interpretation."""
     return f"User topic:\n{topic}"

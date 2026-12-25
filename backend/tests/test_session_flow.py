@@ -40,9 +40,7 @@ class FullSessionTests(SessionFlowCase):
         topic = await h.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
         self.assertEqual(topic.json()["current_checkpoint"], "topic_confirmation")
 
-        confirm = await h.post(
-            f"/sessions/{sid}/discovery/confirm", {"confirmed": True}
-        )
+        confirm = await h.post(f"/sessions/{sid}/discovery/confirm")
         shortlist = confirm.json()
         self.assertEqual(shortlist["current_checkpoint"], "shortlist_review")
         self.assertEqual(
@@ -178,7 +176,7 @@ class FailureAndConcurrencyTests(SessionFlowCase):
         await h.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
         h.llm.fail_schemas = {CurationBatchResult}
 
-        failed = await h.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
+        failed = await h.post(f"/sessions/{sid}/discovery/confirm")
         self.assertEqual(failed.status_code, 502)
         self.assertNotIn("secret-detail", failed.text)
         snapshot = await h.snapshot(sid)
@@ -189,9 +187,7 @@ class FailureAndConcurrencyTests(SessionFlowCase):
         self.assertNotIn("secret-detail", str(events))
 
         h.llm.fail_schemas = set()
-        retried = await h.post(
-            f"/sessions/{sid}/discovery/confirm", {"confirmed": True}
-        )
+        retried = await h.post(f"/sessions/{sid}/discovery/confirm")
         self.assertEqual(retried.json()["current_checkpoint"], "shortlist_review")
 
     async def test_failed_nudge_keeps_shortlist_and_steering(self):
@@ -247,9 +243,7 @@ class FailureAndConcurrencyTests(SessionFlowCase):
         h = self.h
         sid = await h.new_session()
         self.assertEqual(
-            (
-                await h.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
-            ).status_code,
+            (await h.post(f"/sessions/{sid}/discovery/confirm")).status_code,
             409,
         )
         self.assertEqual(
@@ -657,7 +651,3 @@ class SurveyBehaviourTests(SessionFlowCase):
         snapshot = await h.snapshot(sid)
         self.assertEqual(snapshot["current_checkpoint"], "survey_review")
         self.assertIsNotNone(snapshot["final_survey_document"])
-
-
-if __name__ == "__main__":
-    unittest.main()

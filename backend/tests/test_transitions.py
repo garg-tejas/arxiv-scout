@@ -74,7 +74,3 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(snapshot.topic, "new topic")
         self.assertEqual(snapshot.approved_paper_details, [])
         self.assertFalse(snapshot.analysis_summary.completed)
-
-
-if __name__ == "__main__":
-    unittest.main()

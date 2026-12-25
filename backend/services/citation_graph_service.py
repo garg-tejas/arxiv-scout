@@ -82,8 +82,6 @@ class ContextCandidate:
 
     paper_id: str
     title: str
-    year: int | None = None
-    citation_count: int = 0
     referenced_by: set[str] = field(default_factory=set)  # seeds that cite it
     cites: set[str] = field(default_factory=set)  # seeds it cites
     high_signal_seeds: set[str] = field(default_factory=set)
@@ -250,7 +248,6 @@ def assemble_graph(
         narrative_summary=_narrative_summary(
             list(direct_extensions.values()),
             list(inferred_extensions.values()),
-            lineage_paths,
             seeds,
             retained,
         ),
@@ -318,8 +315,6 @@ def _candidate(
         candidates[paper_id] = ContextCandidate(
             paper_id=paper_id,
             title=paper.get("title") or paper_id,
-            year=paper.get("year"),
-            citation_count=paper.get("citationCount") or 0,
         )
     return candidates[paper_id]
 
@@ -345,12 +340,7 @@ def _high_signal_ids(contexts_by_seed: dict[str, dict[str, Any]]) -> set[str]:
 
 
 def _is_retained(candidate: ContextCandidate) -> bool:
-    shared_across_seeds = len(candidate.connected_seeds) >= 2
-    high_signal = (
-        bool(candidate.high_signal_seeds)
-        and candidate.citation_count >= HIGH_SIGNAL_MIN_CITATIONS
-    )
-    return shared_across_seeds or high_signal
+    return len(candidate.connected_seeds) >= 2 or bool(candidate.high_signal_seeds)
 
 
 def _shared_foundations(
@@ -432,7 +422,6 @@ def _inferred_extensions(
 def _narrative_summary(
     direct: list[CitationEdge],
     inferred: list[CitationEdge],
-    lineage_paths: list[LineagePath],
     seeds: dict[str, CuratedPaper],
     retained: dict[str, ContextCandidate],
 ) -> str:
@@ -461,11 +450,6 @@ def _narrative_summary(
         titles = ", ".join(c.title for c in context[:SUMMARY_SENTENCE_LIMIT])
         connects = ", which connect multiple approved papers" if connecting else ""
         parts.append(f"Retained one-hop context nodes include {titles}{connects}.")
-    if not parts and lineage_paths:
-        parts.append(lineage_paths[0].summary)
     return " ".join(parts) or (
         "No strong citation lineage was identified among the selected papers."
     )
-
-
-__all__ = ["CitationGraphService", "assemble_graph", "has_method_overlap"]

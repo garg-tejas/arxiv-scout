@@ -53,8 +53,3 @@ For model_type, dataset, metrics, benchmarks:
 - Use null if not clearly stated
 - Do not guess or infer beyond explicit mentions\
 """
-
-
-def build_curation_user_prompt(payload_json: str) -> str:
-    """Build the user prompt for paper curation."""
-    return payload_json

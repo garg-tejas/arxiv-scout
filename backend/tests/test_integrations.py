@@ -166,7 +166,3 @@ class SemanticScholarTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context, {"paperId": "x"})
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0].endswith("/paper/ARXIV%3A2401%2F0001"))
-
-
-if __name__ == "__main__":
-    unittest.main()

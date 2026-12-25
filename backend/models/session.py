@@ -20,7 +20,6 @@ from models.survey import (
     SurveyBrief,
     SurveyDocument,
     SurveySection,
-    SurveySummary,
     ThemeCluster,
 )
 
@@ -73,6 +72,5 @@ class SessionSnapshot(BaseModel):
     theme_clusters: list[ThemeCluster] = Field(default_factory=list)
     survey_sections: list[SurveySection] = Field(default_factory=list)
     final_survey_document: SurveyDocument | None = None
-    survey_summary: SurveySummary = Field(default_factory=SurveySummary)
     artifact_status: dict[str, ArtifactStatusValue] = Field(default_factory=dict)
     last_updated_at: datetime = Field(default_factory=utc_now)

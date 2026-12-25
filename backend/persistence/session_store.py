@@ -91,24 +91,15 @@ class SessionStore:
         session_id: str,
         last_event_id: int | None,
     ) -> list[StreamEvent]:
-        if last_event_id is None:
-            query = """
-                SELECT id, payload_json
-                FROM session_events
-                WHERE session_id = ?
-                ORDER BY id ASC
+        cursor = await self.database.connection.execute(
             """
-            params: tuple[str | int, ...] = (session_id,)
-        else:
-            query = """
-                SELECT id, payload_json
-                FROM session_events
-                WHERE session_id = ? AND id > ?
-                ORDER BY id ASC
-            """
-            params = (session_id, last_event_id)
-
-        cursor = await self.database.connection.execute(query, params)
+            SELECT id, payload_json
+            FROM session_events
+            WHERE session_id = ? AND id > ?
+            ORDER BY id ASC
+            """,
+            (session_id, last_event_id or 0),
+        )
         rows = await cursor.fetchall()
         events: list[StreamEvent] = []
         for row in rows:

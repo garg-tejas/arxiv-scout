@@ -271,7 +271,7 @@ class Harness:
     async def to_shortlist(self) -> str:
         sid = await self.new_session()
         await self.post(f"/sessions/{sid}/topic", {"topic": "graph learning"})
-        await self.post(f"/sessions/{sid}/discovery/confirm", {"confirmed": True})
+        await self.post(f"/sessions/{sid}/discovery/confirm")
         return sid
 
     async def to_analysed(self) -> str:

@@ -74,14 +74,6 @@ class SurveyDocument(BaseModel):
     markdown: str = ""
 
 
-class SurveySummary(BaseModel):
-    section_ids: list[str] = Field(default_factory=list)
-    completed: bool = False
-    cluster_count: int = 0
-    brief_ready: bool = False
-    markdown_ready: bool = False
-
-
 class SurveyRevisionRequestItem(BaseModel):
     section_id: str = Field(max_length=200)
     feedback: str = Field(max_length=2000)

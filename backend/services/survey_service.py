@@ -26,11 +26,6 @@ from prompts.survey import (
     SURVEY_ASSEMBLER_SYSTEM_PROMPT,
     SURVEY_ORCHESTRATOR_SYSTEM_PROMPT,
     THEMATIC_CLUSTERING_SYSTEM_PROMPT,
-    build_section_reviewer_user_prompt,
-    build_section_writer_user_prompt,
-    build_survey_assembler_user_prompt,
-    build_survey_orchestrator_user_prompt,
-    build_thematic_clustering_user_prompt,
 )
 from services.citations import (
     citation_problems,
@@ -94,9 +89,7 @@ class SurveyService:
         brief = await self.llm_router.generate_structured(
             role=LLMRole.SURVEY_ORCHESTRATOR,
             system_prompt=SURVEY_ORCHESTRATOR_SYSTEM_PROMPT,
-            user_prompt=build_survey_orchestrator_user_prompt(
-                json.dumps(payload, indent=2)
-            ),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=SurveyBrief,
         )
         return _normalize_brief(
@@ -136,9 +129,7 @@ class SurveyService:
         batch = await self.llm_router.generate_structured(
             role=LLMRole.THEMATIC_CLUSTERING,
             system_prompt=THEMATIC_CLUSTERING_SYSTEM_PROMPT,
-            user_prompt=build_thematic_clustering_user_prompt(
-                json.dumps(payload, indent=2)
-            ),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=ThemeClusterBatch,
         )
         return _normalize_clusters(batch.clusters, inputs.papers)
@@ -157,11 +148,7 @@ class SurveyService:
         papers = {p.paper_id: p for p in inputs.papers}
         ordered_ids = sorted(
             cluster.paper_ids,
-            key=lambda pid: (
-                (papers[pid].year or 0, papers[pid].title)
-                if pid in papers
-                else (0, pid)
-            ),
+            key=lambda pid: (papers[pid].year or 0, papers[pid].title),
         )
         payload = {
             "brief": brief.model_dump(mode="json"),
@@ -180,7 +167,7 @@ class SurveyService:
         draft = await self.llm_router.generate_structured(
             role=LLMRole.SECTION_WRITER,
             system_prompt=SECTION_WRITER_SYSTEM_PROMPT,
-            user_prompt=build_section_writer_user_prompt(json.dumps(payload, indent=2)),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=SurveySectionDraft,
         )
         title = collapse_whitespace(draft.title) or cluster.title
@@ -220,9 +207,7 @@ class SurveyService:
         review = await self.llm_router.generate_structured(
             role=LLMRole.SECTION_REVIEWER,
             system_prompt=SECTION_REVIEWER_SYSTEM_PROMPT,
-            user_prompt=build_section_reviewer_user_prompt(
-                json.dumps(payload, indent=2)
-            ),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=SectionReviewResult,
         )
         keys = section_keys(inputs, section)
@@ -271,9 +256,7 @@ class SurveyService:
         draft = await self.llm_router.generate_structured(
             role=LLMRole.SURVEY_ASSEMBLER,
             system_prompt=SURVEY_ASSEMBLER_SYSTEM_PROMPT,
-            user_prompt=build_survey_assembler_user_prompt(
-                json.dumps(payload, indent=2)
-            ),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=SurveyAssemblyDraft,
         )
         keys = paper_keys(inputs.papers)
@@ -391,9 +374,7 @@ def _cluster_paper_payload(
     rows = {r.paper_id: r for r in inputs.comparison_rows}
     payload: list[dict[str, object]] = []
     for paper_id in ordered_ids:
-        paper, analysis = papers.get(paper_id), analyses.get(paper_id)
-        if paper is None or analysis is None:
-            continue
+        paper, analysis = papers[paper_id], analyses[paper_id]
         row = rows.get(paper_id)
         payload.append(
             {
@@ -438,14 +419,9 @@ def _lineage_lines(
     if graph is None:
         return ["No citation graph was available for this theme."]
     members = set(paper_ids)
-
-    def title(paper_id: str) -> str:
-        paper = papers.get(paper_id)
-        return paper.title if paper else paper_id
-
     lines = [
-        f"{title(edge.source)} {edge.relation.value.replace('_', ' ')} "
-        f"{title(edge.target)} ({edge.evidence_level.value} evidence)."
+        f"{papers[edge.source].title} {edge.relation.value.replace('_', ' ')} "
+        f"{papers[edge.target].title} ({edge.evidence_level.value} evidence)."
         for edge in graph.edges
         if edge.source in members
         and edge.target in members

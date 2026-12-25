@@ -15,7 +15,6 @@ from models.enums import (
     SessionStatus,
 )
 from models.session import PendingInterrupt, ResumePoint, SessionSnapshot
-from models.survey import SurveySummary
 from workflows.errors import SessionTransitionError
 
 DISCOVERY_ARTIFACTS = (
@@ -175,7 +174,6 @@ def reset_survey(snapshot: SessionSnapshot) -> None:
     snapshot.theme_clusters = []
     snapshot.survey_sections = []
     snapshot.final_survey_document = None
-    snapshot.survey_summary = SurveySummary()
 
 
 def reset_analysis(snapshot: SessionSnapshot) -> None:

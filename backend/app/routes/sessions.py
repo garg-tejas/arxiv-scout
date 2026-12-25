@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Body, Depends, Header, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from app.dependencies import SessionsDep, StreamsDep
 from app.rate_limit import limit_writes
 from models.analysis import StartAnalysisRequest
 from models.discovery import (
-    ConfirmTopicRequest,
     DiscoveryNudgeRequest,
     StartTopicRequest,
     UpdateApprovedPapersRequest,
@@ -69,14 +68,7 @@ async def start_topic(
 
 
 @router.post("/sessions/{session_id}/discovery/confirm", response_model=SessionSnapshot)
-async def confirm_topic(
-    session_id: str, payload: ConfirmTopicRequest, sessions: SessionsDep
-) -> SessionSnapshot:
-    if not payload.confirmed:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This endpoint only accepts positive confirmation.",
-        )
+async def confirm_topic(session_id: str, sessions: SessionsDep) -> SessionSnapshot:
     return await sessions.confirm_topic_interpretation(session_id)
 
 

@@ -11,8 +11,7 @@ from models.enums import (
     StreamEventType,
 )
 from models.session import SessionSnapshot
-from models.survey import SurveyBrief, SurveyRevisionRequest, SurveySummary
-from services.revision_service import RevisionService
+from models.survey import SurveyBrief, SurveyRevisionRequest
 from services.survey_service import SurveyInputs
 from workflows import transitions
 from workflows.context import SessionContext
@@ -38,24 +37,15 @@ def survey_inputs(snapshot: SessionSnapshot) -> SurveyInputs:
     )
 
 
-def _require_analysis(snapshot: SessionSnapshot) -> None:
-    if not snapshot.analysis_summary.completed or not snapshot.paper_analyses:
-        raise SessionTransitionError(
-            "Complete analysis before starting survey generation."
-        )
-
-
 class SurveyWorkflow:
     def __init__(
         self,
         *,
         context: SessionContext,
         pipeline: SurveyPipeline,
-        revisions: RevisionService,
     ) -> None:
         self._ctx = context
         self._pipeline = pipeline
-        self._revisions = revisions
 
     async def start(
         self, session_id: str, *, brief: SurveyBrief | None, skip: bool
@@ -67,7 +57,6 @@ class SurveyWorkflow:
             session_id,
             PhaseType.SURVEY,
             actions=(AllowedAction.START_SURVEY, *transitions.SURVEY_BRIEF_ACTIONS),
-            validate=_require_analysis,
             pending=transitions.SURVEY_ARTIFACTS,
         )
         await self._ctx.emit(
@@ -85,10 +74,16 @@ class SurveyWorkflow:
     async def revise(
         self, session_id: str, request: SurveyRevisionRequest
     ) -> SessionSnapshot:
-        try:
-            feedback = self._revisions.validate_revisions(request)
-        except ValueError as exc:
-            raise SessionTransitionError(str(exc)) from exc
+        feedback: dict[str, str] = {}
+        for item in request.revisions:
+            section_id, note = item.section_id.strip(), item.feedback.strip()
+            if section_id and note:
+                earlier = feedback.get(section_id)
+                feedback[section_id] = f"{earlier}\n{note}" if earlier else note
+        if not feedback:
+            raise SessionTransitionError(
+                "At least one section revision with feedback is required."
+            )
 
         def validate(snapshot: SessionSnapshot) -> None:
             known = {s.section_id for s in snapshot.survey_sections}
@@ -97,8 +92,6 @@ class SurveyWorkflow:
                 raise SessionTransitionError(
                     f"Unknown survey section IDs: {', '.join(unknown)}"
                 )
-            if snapshot.survey_brief is None:
-                raise SessionTransitionError("Survey brief is missing.")
 
         snapshot = await self._ctx.claim(
             session_id,
@@ -143,7 +136,7 @@ class SurveyWorkflow:
             snapshot,
             StreamEventType.PHASE_COMPLETED,
             "Survey approved and finalized.",
-            data={"section_ids": snapshot.survey_summary.section_ids},
+            data={"section_ids": [s.section_id for s in snapshot.survey_sections]},
         )
         return snapshot
 
@@ -156,7 +149,6 @@ class SurveyWorkflow:
     async def _ask_for_brief(self, session_id: str) -> SessionSnapshot:
         async with self._ctx.locked(session_id) as snapshot:
             transitions.require_action(snapshot, AllowedAction.START_SURVEY)
-            _require_analysis(snapshot)
             transitions.wait_for_input(
                 snapshot,
                 phase=PhaseType.SURVEY,
@@ -179,13 +171,6 @@ class SurveyWorkflow:
         snapshot.theme_clusters = result.clusters
         snapshot.survey_sections = result.sections
         snapshot.final_survey_document = result.document
-        snapshot.survey_summary = SurveySummary(
-            section_ids=[s.section_id for s in result.sections],
-            completed=True,
-            cluster_count=len(result.clusters),
-            brief_ready=True,
-            markdown_ready=True,
-        )
         transitions.set_artifacts(
             snapshot, transitions.SURVEY_ARTIFACTS, ArtifactStatusValue.READY
         )

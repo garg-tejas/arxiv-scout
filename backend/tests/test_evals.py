@@ -81,7 +81,3 @@ class RecallTests(unittest.TestCase):
         result = score(["a", "b"], ["b", "c", "d", "e"])
         self.assertEqual((result["precision"], result["recall"]), (0.5, 0.25))
         self.assertIsNone(score([], [])["precision"])
-
-
-if __name__ == "__main__":
-    unittest.main()

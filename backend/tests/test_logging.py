@@ -39,7 +39,3 @@ class StructuredLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["level"], "ERROR")
         self.assertEqual(entry["message"], "Step one failed")
         self.assertIn("ValueError: broken", entry["exception"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -96,11 +96,6 @@ class ReviewVerdict(StrEnum):
     REVISE = "REVISE"
 
 
-class LLMProvider(StrEnum):
-    PRIMARY = "primary"
-    SECONDARY = "secondary"
-
-
 class LLMRole(StrEnum):
     SEARCH = "search"
     CURATION = "curation"
@@ -111,4 +106,3 @@ class LLMRole(StrEnum):
     SECTION_WRITER = "section_writer"
     SECTION_REVIEWER = "section_reviewer"
     SURVEY_ASSEMBLER = "survey_assembler"
-    SMOKE_TEST = "smoke_test"

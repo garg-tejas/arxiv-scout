@@ -9,7 +9,7 @@ from graph.analysis import AnalysisPipeline
 from graph.survey import SurveyPipeline
 from integrations.arxiv import ArxivClient
 from integrations.firecrawl import FirecrawlClient
-from integrations.llm import LLMRouter, PrimaryHFChatClient, SecondaryHFChatClient
+from integrations.llm import ChatClient, LLMRouter
 from integrations.semantic_scholar import SemanticScholarClient
 from persistence.database import DatabaseManager
 from persistence.session_store import SessionStore
@@ -18,7 +18,6 @@ from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
 from services.citation_graph_service import CitationGraphService
 from services.discovery_service import DiscoveryService
-from services.revision_service import RevisionService
 from services.session_service import SessionService
 from services.stream_service import StreamService
 from services.survey_service import SurveyService
@@ -77,24 +76,7 @@ async def build_container(settings: Settings) -> Container:
     firecrawl = FirecrawlClient(
         base_url=settings.firecrawl_base_url, api_key=settings.firecrawl_api_key
     )
-    llm = LLMRouter(
-        primary_client=PrimaryHFChatClient(
-            base_url=settings.hf_base_url,
-            api_key=settings.hf_api_key,
-            default_model=settings.hf_primary_model,
-            timeout_seconds=settings.llm_timeout_seconds,
-        ),
-        secondary_client=SecondaryHFChatClient(
-            base_url=settings.hf_base_url,
-            api_key=settings.hf_api_key,
-            default_model=settings.hf_secondary_model,
-            timeout_seconds=settings.llm_timeout_seconds,
-        ),
-        max_retries=settings.llm_max_retries,
-        fallback_model=settings.hf_fallback_model,
-        budget=budget,
-        max_concurrency=settings.llm_max_concurrency,
-    )
+    llm = build_llm(settings, budget)
     return assemble(
         settings=settings,
         database=database,
@@ -104,6 +86,22 @@ async def build_container(settings: Settings) -> Container:
         firecrawl=firecrawl,
         llm=llm,
         budget=budget,
+    )
+
+
+def build_llm(settings: Settings, budget: UsageBudget | None = None) -> LLMRouter:
+    return LLMRouter(
+        client=ChatClient(
+            base_url=settings.hf_base_url,
+            api_key=settings.hf_api_key,
+            timeout_seconds=settings.llm_timeout_seconds,
+        ),
+        primary_model=settings.hf_primary_model,
+        secondary_model=settings.hf_secondary_model,
+        max_retries=settings.llm_max_retries,
+        fallback_model=settings.hf_fallback_model,
+        budget=budget,
+        max_concurrency=settings.llm_max_concurrency,
     )
 
 
@@ -155,9 +153,7 @@ def assemble(
         artifacts=artifacts,
         discovery=DiscoveryWorkflow(context=context, service=discovery_service),
         analysis=AnalysisWorkflow(context=context, pipeline=analysis_pipeline),
-        survey=SurveyWorkflow(
-            context=context, pipeline=survey_pipeline, revisions=RevisionService()
-        ),
+        survey=SurveyWorkflow(context=context, pipeline=survey_pipeline),
     )
     return Container(
         settings=settings,
@@ -179,6 +175,5 @@ def _enable_tracing(settings: Settings) -> None:
     if not (settings.langsmith_tracing and settings.langsmith_api_key):
         return
     os.environ.setdefault("LANGCHAIN_TRACING_V2", "true")
-    os.environ.setdefault("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
     os.environ.setdefault("LANGCHAIN_API_KEY", settings.langsmith_api_key)
     os.environ.setdefault("LANGCHAIN_PROJECT", settings.langsmith_project)

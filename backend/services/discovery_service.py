@@ -14,7 +14,7 @@ from models.discovery import CurationBatchResult, SteeringPreferences
 from models.enums import LLMRole
 from models.papers import Author, CuratedPaper, MethodExtractionRow, PaperMetadata
 from models.session import SearchInterpretation
-from prompts.curation import CURATION_AGENT_SYSTEM_PROMPT, build_curation_user_prompt
+from prompts.curation import CURATION_AGENT_SYSTEM_PROMPT
 from prompts.search import SEARCH_AGENT_SYSTEM_PROMPT, build_search_user_prompt
 from prompts.steering import STEERING_AGENT_SYSTEM_PROMPT, build_steering_user_prompt
 from services.text import collapse_whitespace, dedupe_strings
@@ -69,14 +69,11 @@ class DiscoveryService:
     async def merge_steering_preferences(
         self, *, current: SteeringPreferences, nudge_text: str
     ) -> SteeringPreferences:
-        nudge = collapse_whitespace(nudge_text)
-        if not nudge:
-            raise DiscoveryError("Nudge text cannot be empty.")
         merged = await self.llm_router.generate_structured(
             role=LLMRole.STEERING,
             system_prompt=STEERING_AGENT_SYSTEM_PROMPT,
             user_prompt=build_steering_user_prompt(
-                json.dumps(current.model_dump(mode="json"), indent=2), nudge
+                json.dumps(current.model_dump(mode="json"), indent=2), nudge_text
             ),
             schema_type=SteeringPreferences,
         )
@@ -171,7 +168,7 @@ class DiscoveryService:
         return await self.llm_router.generate_structured(
             role=LLMRole.CURATION,
             system_prompt=CURATION_AGENT_SYSTEM_PROMPT,
-            user_prompt=build_curation_user_prompt(json.dumps(payload, indent=2)),
+            user_prompt=json.dumps(payload, indent=2),
             schema_type=CurationBatchResult,
         )
 
@@ -225,17 +222,7 @@ def _normalize_preferences(preferences: SteeringPreferences) -> SteeringPreferen
 
 def _extract_arxiv_id(candidate: dict[str, Any]) -> str | None:
     external_ids = candidate.get("externalIds") or {}
-    arxiv_id = external_ids.get("ArXiv") or external_ids.get("Arxiv")
-    if arxiv_id:
-        return arxiv_id.strip()
-    url = candidate.get("url") or ""
-    if "arxiv.org/" not in url:
-        return None
-    suffix = url.split("arxiv.org/", maxsplit=1)[1]
-    if not suffix.startswith(("abs/", "pdf/")):
-        return None
-    reference = suffix.split("/", maxsplit=1)[1].split("?", maxsplit=1)[0]
-    return reference.removesuffix(".pdf")
+    return external_ids.get("ArXiv")
 
 
 def _to_paper(

@@ -56,7 +56,6 @@ def build_paper_analyzer_user_prompt(
     quality: str,
     truncated_text: str,
 ) -> str:
-    """Build the user prompt for paper analysis."""
     return f"""\
 Paper metadata:
 {paper_metadata_json}
