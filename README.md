@@ -157,14 +157,6 @@ uv run python -m evals.discovery_recall 2312.10997 "retrieval-augmented generati
 
 No results are published for the last two yet: they need runs with real API keys.
 
-## Limitations
-
-- The checks show that a statement is **traceable**, not that it is true. The reviewer is a model and can miss an unsupported claim. Read the cited paper before relying on a survey.
-- Extraction and survey quality have not been measured. The tests replace the model and the paper sources with fakes.
-- One process only: session locks, rate limits and live events are in memory. Long steps run inside the HTTP request, so a job queue is the next step for scale.
-- No accounts. Anyone who has a session id can open that session.
-- The citation graph sees one hop, as far as Semantic Scholar's data goes.
-
 ## Checks
 
 CI runs these on every push and pull request, then builds and starts the Docker image and audits the dependencies. The tests use fakes for the LLM, Semantic Scholar, arXiv and Firecrawl, so no API keys are needed.
