@@ -102,6 +102,18 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_with([429, 429, 200])
         self.assertEqual(result.status_code, 200)
 
+    async def test_an_unreasonable_retry_after_gives_up_at_once(self):
+        send = mock.AsyncMock(return_value=response(429, {"retry-after": "3600"}))
+        with self.assertRaises(httpx.HTTPStatusError):
+            await get_with_rate_limit_retries(
+                send,
+                gate=MinimumIntervalGate(0),
+                max_retries=3,
+                backoff_seconds=0.1,
+                label="test",
+            )
+        self.assertEqual(send.await_count, 1)
+
     async def test_gives_up_after_max_retries(self):
         with self.assertRaises(httpx.HTTPStatusError):
             await self.run_with([429, 429, 429])

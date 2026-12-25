@@ -140,11 +140,6 @@ class BaseChatClient:
             ) from exc
 
         text = _coerce_message_content(message.content)
-        if not text:
-            raise LLMError(
-                f"{self.provider.value} returned empty content: {completion.model_dump()}"
-            )
-
         return LLMCompletion(
             text=text,
             provider=self.provider,
@@ -203,15 +198,23 @@ class LLMRouter:
             if self._budget is not None:
                 await self._budget.ensure_available()
             try:
-                completion = await client.complete(model=model, **request)
+                return await self._attempt(client, model=model, **request)
             except LLMError:
                 if self.fallback_model is None or self.fallback_model == model:
                     raise
                 logger.warning("%s failed; trying %s", model, self.fallback_model)
-                completion = await client.complete(model=self.fallback_model, **request)
-            if self._budget is not None:
-                await self._budget.record(completion.total_tokens)
-            return completion
+                return await self._attempt(client, model=self.fallback_model, **request)
+
+    async def _attempt(
+        self, client: BaseChatClient, *, model: str, **request: Any
+    ) -> LLMCompletion:
+        completion = await client.complete(model=model, **request)
+        # Recorded first: an empty reply can still have used thousands of tokens.
+        if self._budget is not None:
+            await self._budget.record(completion.total_tokens)
+        if not completion.text:
+            raise LLMError(f"{model} returned empty content.")
+        return completion
 
     def get_route(
         self, role: LLMRole, *, provider_override: LLMProvider | None = None

@@ -11,6 +11,8 @@ import httpx
 logger = logging.getLogger(__name__)
 
 MIN_RETRY_WAIT_SECONDS = 0.5
+# A longer wait would hold the session in a running step, so the call gives up.
+MAX_RETRY_WAIT_SECONDS = 60.0
 
 
 class MinimumIntervalGate:
@@ -60,15 +62,15 @@ async def get_with_rate_limit_retries(
     backoff_seconds: float,
     label: str,
 ) -> httpx.Response:
-    """Send through the gate, retrying only on HTTP 429."""
+    """Send through the gate, retrying only on HTTP 429 with a bearable wait."""
     for attempt in range(max_retries + 1):
         response = await gate.run(send)
         if response.status_code != httpx.codes.TOO_MANY_REQUESTS:
             response.raise_for_status()
             return response
-        if attempt == max_retries:
-            response.raise_for_status()
         wait = retry_wait_seconds(response, attempt, backoff_seconds=backoff_seconds)
+        if attempt == max_retries or wait > MAX_RETRY_WAIT_SECONDS:
+            response.raise_for_status()
         logger.warning(
             "%s rate limited; retry %d/%d in %.2fs",
             label,

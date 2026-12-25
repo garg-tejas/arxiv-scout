@@ -5,7 +5,7 @@ from pathlib import Path
 from starlette.requests import Request
 
 from app.rate_limit import RateLimiter, client_address
-from integrations.llm import LLMRouter
+from integrations.llm import LLMError, LLMRouter
 from models.enums import LLMRole
 from persistence.usage_store import BudgetExceededError, UsageBudget
 from tests.support import Harness
@@ -84,6 +84,28 @@ class ApiLimitTests(LimitCase):
 
 
 class UsageBudgetTests(LimitCase):
+    async def test_an_empty_reply_still_counts_against_the_budget(self):
+        h = await self.harness()
+        budget = h.container.context.budget
+
+        class Silent(ScriptedPrimary):
+            async def complete(self, **kwargs):
+                completion = await super().complete(**kwargs)
+                completion.total_tokens = 5000
+                return completion
+
+        llm = LLMRouter(
+            primary_client=Silent([""]),
+            secondary_client=Secondary(),
+            max_retries=0,
+            budget=budget,
+        )
+        with self.assertRaises(LLMError):
+            await llm.generate_structured(
+                role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
+            )
+        self.assertEqual(await budget.tokens_today(), 5000)
+
     async def test_router_records_tokens_and_stops_at_the_limit(self):
         h = await self.harness()
         budget = UsageBudget(h.container.database, daily_token_limit=100)
