@@ -151,7 +151,6 @@ export interface AnalysisSummary {
   completed: boolean;
   degraded_paper_ids: string[];
   failed_paper_ids: string[];
-  comparison_row_count: number;
   retained_context_node_count: number;
   lineage_path_count: number;
   citation_graph_summary: string | null;
@@ -190,14 +189,6 @@ export interface SurveyDocument {
   markdown: string;
 }
 
-export interface SurveySummary {
-  section_ids: string[];
-  completed: boolean;
-  cluster_count: number;
-  brief_ready: boolean;
-  markdown_ready: boolean;
-}
-
 export interface SessionSnapshot {
   session_id: string;
   status: SessionStatus;
@@ -221,7 +212,6 @@ export interface SessionSnapshot {
   theme_clusters: ThemeCluster[];
   survey_sections: SurveySection[];
   final_survey_document: SurveyDocument | null;
-  survey_summary: SurveySummary;
   artifact_status: Record<string, "pending" | "ready" | "failed">;
   last_updated_at: string;
 }
@@ -242,7 +232,7 @@ export interface StreamEvent {
   occurred_at: string;
 }
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 export class ApiError extends Error {
   constructor(
@@ -270,129 +260,67 @@ async function readError(response: Response): Promise<ApiError> {
   return new ApiError(detail, response.status);
 }
 
-async function parseJson<T>(response: Response): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${API_BASE}/sessions${path}`, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
   if (!response.ok) {
     throw await readError(response);
   }
   return response.json();
 }
 
-function parseSnapshot(response: Response): Promise<SessionSnapshot> {
-  return parseJson<SessionSnapshot>(response);
+export function createSession() {
+  return request<CreateSessionResponse>("POST", "");
 }
 
-export async function createSession(): Promise<CreateSessionResponse> {
-  const response = await fetch(`${API_BASE}/sessions`, {
-    method: "POST",
+export function getSession(sessionId: string) {
+  return request<SessionSnapshot>("GET", `/${sessionId}`);
+}
+
+export function startTopic(sessionId: string, topic: string) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/topic`, { topic });
+}
+
+export function confirmTopic(sessionId: string) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/discovery/confirm`);
+}
+
+export function updateApprovedPapers(sessionId: string, paperIds: string[]) {
+  return request<SessionSnapshot>("PUT", `/${sessionId}/discovery/approved-papers`, {
+    paper_ids: paperIds,
   });
-  return parseJson<CreateSessionResponse>(response);
 }
 
-export async function getSession(sessionId: string): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}`);
-  return parseSnapshot(response);
+export function nudgeDiscovery(sessionId: string, text: string) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/discovery/nudge`, { text });
 }
 
-export async function startTopic(sessionId: string, topic: string): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/topic`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ topic }),
+export function startAnalysis(sessionId: string, paperIds: string[]) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/analysis/start`, {
+    paper_ids: paperIds,
   });
-  return parseSnapshot(response);
 }
 
-export async function confirmTopic(sessionId: string): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/discovery/confirm`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ confirmed: true }),
-  });
-  return parseSnapshot(response);
-}
-
-export async function updateApprovedPapers(
+export function startSurvey(
   sessionId: string,
-  paperIds: string[],
-): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/discovery/approved-papers`, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ paper_ids: paperIds }),
-  });
-  return parseSnapshot(response);
+  payload: { skip?: boolean; brief?: SurveyBrief | null },
+) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/survey/start`, payload);
 }
 
-export async function nudgeDiscovery(
-  sessionId: string,
-  text: string,
-): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/discovery/nudge`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ text }),
-  });
-  return parseSnapshot(response);
-}
-
-export async function startAnalysis(
-  sessionId: string,
-  paperIds: string[],
-): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/analysis/start`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ paper_ids: paperIds }),
-  });
-  return parseSnapshot(response);
-}
-
-export async function startSurvey(
-  sessionId: string,
-  payload: {
-    skip?: boolean;
-    brief?: SurveyBrief | null;
-  } = {},
-): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/survey/start`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
-  return parseSnapshot(response);
-}
-
-export async function reviseSurvey(
+export function reviseSurvey(
   sessionId: string,
   revisions: Array<{ section_id: string; feedback: string }>,
-): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/survey/revise`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ revisions }),
-  });
-  return parseSnapshot(response);
+) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/survey/revise`, { revisions });
 }
 
-export async function approveSurvey(sessionId: string): Promise<SessionSnapshot> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/survey/approve`, {
-    method: "POST",
-  });
-  return parseSnapshot(response);
+export function approveSurvey(sessionId: string) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/survey/approve`);
 }
 
 export async function getSurveyMarkdown(sessionId: string): Promise<string> {

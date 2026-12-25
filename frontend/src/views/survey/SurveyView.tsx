@@ -5,7 +5,6 @@ import { SessionSnapshot, SurveyBrief } from "../../api/client";
 interface SurveyViewProps {
   snapshot: SessionSnapshot;
   busy: boolean;
-  errorMessage: string | null;
   onStartSurvey: (payload: { skip?: boolean; brief?: SurveyBrief | null }) => Promise<void>;
   onReviseSurvey: (revisions: Array<{ section_id: string; feedback: string }>) => Promise<void>;
   onApproveSurvey: () => Promise<void>;
@@ -22,7 +21,6 @@ function parseCommaSeparated(value: string): string[] {
 export function SurveyView({
   snapshot,
   busy,
-  errorMessage,
   onStartSurvey,
   onReviseSurvey,
   onApproveSurvey,
@@ -49,9 +47,6 @@ export function SurveyView({
     snapshot.allowed_actions.includes("skip_survey_brief");
   const canReviseSurvey = snapshot.allowed_actions.includes("revise_survey_sections");
   const canApproveSurvey = snapshot.allowed_actions.includes("approve_final_survey");
-  const canDownloadSurvey =
-    snapshot.allowed_actions.includes("download_survey_markdown") ||
-    snapshot.survey_summary.markdown_ready;
 
   const revisionCount = useMemo(() => {
     return Object.values(revisionInputs).filter((value) => value.trim().length > 0).length;
@@ -92,8 +87,8 @@ export function SurveyView({
         <div className="panel-header">
           <h3>Survey Brief</h3>
           <span className="helper-copy">
-            brief {snapshot.survey_summary.brief_ready ? "ready" : "pending"} &nbsp;·&nbsp;
-            clusters {snapshot.survey_summary.cluster_count}
+            brief {snapshot.survey_brief ? "ready" : "pending"} &nbsp;·&nbsp;
+            clusters {snapshot.theme_clusters.length}
           </span>
         </div>
         <div className="brief-grid">
@@ -156,15 +151,15 @@ export function SurveyView({
       <div className="survey-summary-grid">
         <article className="summary-tile">
           <span className="stat-label">Sections</span>
-          <strong>{snapshot.survey_summary.section_ids.length}</strong>
+          <strong>{snapshot.survey_sections.length}</strong>
         </article>
         <article className="summary-tile">
           <span className="stat-label">Clusters</span>
-          <strong>{snapshot.survey_summary.cluster_count}</strong>
+          <strong>{snapshot.theme_clusters.length}</strong>
         </article>
         <article className="summary-tile">
           <span className="stat-label">Markdown</span>
-          <strong>{snapshot.survey_summary.markdown_ready ? "ready" : "—"}</strong>
+          <strong>{snapshot.final_survey_document ? "ready" : "—"}</strong>
         </article>
         <article className="summary-tile">
           <span className="stat-label">Status</span>
@@ -268,23 +263,13 @@ export function SurveyView({
             <button className="primary-button" type="button" onClick={onApproveSurvey} disabled={busy || !canApproveSurvey}>
               Approve Final Survey
             </button>
-            <button className="secondary-button" type="button" onClick={onDownloadMarkdown} disabled={busy || !canDownloadSurvey}>
+            <button className="secondary-button" type="button" onClick={onDownloadMarkdown} disabled={busy}>
               Download Markdown
             </button>
           </div>
           <pre className="markdown-preview">{snapshot.final_survey_document.markdown}</pre>
         </section>
       )}
-
-      {/* Interrupt */}
-      {snapshot.pending_interrupt && snapshot.current_phase === "survey" && (
-        <section className="interrupt-panel">
-          <h3>Pending Interrupt</h3>
-          <p>{snapshot.pending_interrupt.message}</p>
-        </section>
-      )}
-
-      {errorMessage && <p className="error-banner">{errorMessage}</p>}
     </div>
   );
 }

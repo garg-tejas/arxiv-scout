@@ -27,9 +27,6 @@
 * {
   box-sizing:border-box
 }
-[hidden] {
-  display:none!important
-}
 body {
   margin:0;
   min-width:280px
@@ -246,14 +243,6 @@ code,pre,.meta-label,.stat-label,.field-label,.paper-meta {
 .workspace-session-line strong {
   color:var(--ink-light);
   font-weight:500
-}
-.preview-banner {
-  padding:14px 17px;
-  border:1px solid #cfbba0;
-  background:#f7f0e2;
-  color:#6b501f;
-  margin-bottom:25px;
-  font-size:.85rem
 }
 .checkpoint-banner {
   margin-top:22px;
@@ -799,17 +788,6 @@ textarea.text-input {
 }
 .markdown-preview-section {
   max-height:300px
-}
-.interrupt-panel {
-  padding:16px 20px;
-  border-left:2px solid var(--warning);
-  background:var(--warning-bg);
-  font-size:.85rem
-}
-.interrupt-panel h3 {
-  font-size:.85rem;
-  color:var(--warning);
-  margin-bottom:8px
 }
 
 .stream-section {

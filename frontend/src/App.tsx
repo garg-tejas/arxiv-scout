@@ -149,7 +149,6 @@ export function App() {
     discovery={<DiscoveryView
             snapshot={snapshot}
             busy={busy || !sessionId}
-            errorMessage={null}
             onStartTopic={async (topic) => {
               if (!sessionId) return;
               await runSessionAction(() => startTopic(sessionId, topic));
@@ -170,7 +169,6 @@ export function App() {
     analysis={<AnalysisView
             snapshot={snapshot}
             busy={busy || !sessionId}
-            errorMessage={null}
             onStartAnalysis={async (paperIds) => {
               if (!sessionId) return;
               await runSessionAction(() => startAnalysis(sessionId, paperIds));
@@ -179,7 +177,6 @@ export function App() {
     survey={<SurveyView
             snapshot={snapshot}
             busy={busy || !sessionId}
-            errorMessage={null}
             onStartSurvey={async (payload) => {
               if (!sessionId) return;
               await runSessionAction(() => startSurvey(sessionId, payload));

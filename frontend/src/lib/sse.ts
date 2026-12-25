@@ -1,6 +1,5 @@
-import { StreamEvent } from "../api/client";
+import { API_BASE, StreamEvent } from "../api/client";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 const EVENT_TYPES = [
   "phase_started",
   "node_update",
@@ -36,8 +35,6 @@ export class SessionStream {
         else onError?.(event);
       });
     }
-    this.eventSource.onmessage = handleMessage;
-    return this.eventSource;
   }
 
   disconnect() {

@@ -1,32 +1,20 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
-import { CuratedPaper, SessionSnapshot } from "../../api/client";
+import { SessionSnapshot } from "../../api/client";
 import { paperSourceUrl } from "../../components/PaperEvidenceCard";
 
 interface DiscoveryViewProps {
   snapshot: SessionSnapshot;
   busy: boolean;
-  errorMessage: string | null;
   onStartTopic: (topic: string) => Promise<void>;
   onConfirmTopic: () => Promise<void>;
   onUpdateApprovedPapers: (paperIds: string[]) => Promise<void>;
   onNudgeDiscovery: (text: string) => Promise<void>;
 }
 
-function resolveApprovedPapers(snapshot: SessionSnapshot): CuratedPaper[] {
-  if (snapshot.approved_paper_details.length > 0) {
-    return snapshot.approved_paper_details;
-  }
-  const shortlistMap = new Map(snapshot.latest_shortlist.map((paper) => [paper.paper_id, paper]));
-  return snapshot.approved_papers
-    .map((paperId) => shortlistMap.get(paperId))
-    .filter((paper): paper is CuratedPaper => Boolean(paper));
-}
-
 export function DiscoveryView({
   snapshot,
   busy,
-  errorMessage,
   onStartTopic,
   onConfirmTopic,
   onUpdateApprovedPapers,
@@ -49,7 +37,7 @@ export function DiscoveryView({
     setSelectedPaperIds(snapshot.approved_papers);
   }, [paperIdsKey]);
 
-  const approvedPapers = useMemo(() => resolveApprovedPapers(snapshot), [snapshot]);
+  const approvedPapers = snapshot.approved_paper_details;
   const canConfirmTopic = snapshot.allowed_actions.includes("confirm_topic");
   const canUpdateApprovedPapers = snapshot.allowed_actions.includes("update_approved_papers");
   const canNudgeDiscovery = snapshot.allowed_actions.includes("nudge_discovery");
@@ -267,16 +255,6 @@ export function DiscoveryView({
           <p className="helper-copy">No papers approved yet.</p>
         )}
       </section>
-
-      {/* Pending interrupt */}
-      {snapshot.pending_interrupt && (
-        <section className="interrupt-panel">
-          <h3>Pending Interrupt</h3>
-          <p>{snapshot.pending_interrupt.message}</p>
-        </section>
-      )}
-
-      {errorMessage && <p className="error-banner">{errorMessage}</p>}
     </div>
   );
 }

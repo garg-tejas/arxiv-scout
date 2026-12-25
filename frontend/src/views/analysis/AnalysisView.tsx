@@ -1,23 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { CuratedPaper, SessionSnapshot } from "../../api/client";
+import { SessionSnapshot } from "../../api/client";
 import { PaperEvidenceCard } from "../../components/PaperEvidenceCard";
 
 interface AnalysisViewProps {
   snapshot: SessionSnapshot;
   busy: boolean;
-  errorMessage: string | null;
   onStartAnalysis: (paperIds: string[]) => Promise<void>;
-}
-
-function resolveApprovedPapers(snapshot: SessionSnapshot): CuratedPaper[] {
-  if (snapshot.approved_paper_details.length > 0) {
-    return snapshot.approved_paper_details;
-  }
-  const shortlistMap = new Map(snapshot.latest_shortlist.map((paper) => [paper.paper_id, paper]));
-  return snapshot.approved_papers
-    .map((paperId) => shortlistMap.get(paperId))
-    .filter((paper): paper is CuratedPaper => Boolean(paper));
 }
 
 function summarizeList(items: string[], fallback: string) {
@@ -40,10 +29,9 @@ function buildGraphPositions(seedCount: number, contextCount: number) {
 export function AnalysisView({
   snapshot,
   busy,
-  errorMessage,
   onStartAnalysis,
 }: AnalysisViewProps) {
-  const approvedPapers = useMemo(() => resolveApprovedPapers(snapshot), [snapshot]);
+  const approvedPapers = snapshot.approved_paper_details;
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>([]);
 
   const paperCap = snapshot.analysis_paper_cap;
@@ -62,8 +50,7 @@ export function AnalysisView({
   );
   const canStartAnalysis =
     snapshot.allowed_actions.includes("start_analysis") ||
-    snapshot.allowed_actions.includes("select_analysis_papers") ||
-    snapshot.current_checkpoint === "analysis_selection";
+    snapshot.allowed_actions.includes("select_analysis_papers");
   const overCap = approvedPapers.length > paperCap;
 
   function toggleSelection(paperId: string) {
@@ -86,24 +73,20 @@ export function AnalysisView({
   const seedNodes = snapshot.citation_graph?.seed_nodes ?? [];
   const contextNodes = snapshot.citation_graph?.context_nodes ?? [];
   const graphPositions = buildGraphPositions(seedNodes.length, contextNodes.length);
-  const edgeLines = useMemo(() => {
-    if (!snapshot.citation_graph) return [];
-    const coords = new Map<string, { x: number; y: number }>();
-    seedNodes.forEach((node, index) => {
-      coords.set(node.node_id, { x: graphPositions.seedX(index), y: graphPositions.seedY });
-    });
-    contextNodes.forEach((node, index) => {
-      coords.set(node.node_id, { x: graphPositions.contextX(index), y: graphPositions.contextY });
-    });
-    return snapshot.citation_graph.edges
-      .map((edge) => {
-        const source = coords.get(edge.source);
-        const target = coords.get(edge.target);
-        if (!source || !target) return null;
-        return { ...edge, x1: source.x, y1: source.y, x2: target.x, y2: target.y };
-      })
-      .filter((edge): edge is NonNullable<typeof edge> => Boolean(edge));
-  }, [contextNodes, graphPositions, seedNodes, snapshot.citation_graph]);
+  const coords = new Map<string, { x: number; y: number }>();
+  seedNodes.forEach((node, index) => {
+    coords.set(node.node_id, { x: graphPositions.seedX(index), y: graphPositions.seedY });
+  });
+  contextNodes.forEach((node, index) => {
+    coords.set(node.node_id, { x: graphPositions.contextX(index), y: graphPositions.contextY });
+  });
+  const edgeLines = (snapshot.citation_graph?.edges ?? []).flatMap((edge) => {
+    const source = coords.get(edge.source);
+    const target = coords.get(edge.target);
+    return source && target
+      ? [{ ...edge, x1: source.x, y1: source.y, x2: target.x, y2: target.y }]
+      : [];
+  });
 
   return (
     <div className="panel-stack">
@@ -322,8 +305,6 @@ export function AnalysisView({
           )}
         </section>
       )}
-
-      {errorMessage && <p className="error-banner">{errorMessage}</p>}
     </div>
   );
 }

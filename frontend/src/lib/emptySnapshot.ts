@@ -27,7 +27,6 @@ export const placeholderSnapshot: SessionSnapshot = {
     completed: false,
     degraded_paper_ids: [],
     failed_paper_ids: [],
-    comparison_row_count: 0,
     retained_context_node_count: 0,
     lineage_path_count: 0,
     citation_graph_summary: null,
@@ -36,13 +35,6 @@ export const placeholderSnapshot: SessionSnapshot = {
   theme_clusters: [],
   survey_sections: [],
   final_survey_document: null,
-  survey_summary: {
-    section_ids: [],
-    completed: false,
-    cluster_count: 0,
-    brief_ready: false,
-    markdown_ready: false,
-  },
   artifact_status: {},
   last_updated_at: new Date().toISOString(),
 };

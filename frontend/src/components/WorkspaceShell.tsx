@@ -12,7 +12,6 @@ interface WorkspaceShellProps {
   discovery: ReactNode;
   analysis: ReactNode;
   survey: ReactNode;
-  preview?: boolean;
 }
 const phases = [
   { id: "discovery", number: "01", name: "Paper index", description: "Define the question. Curate the sources." },
@@ -21,7 +20,7 @@ const phases = [
 ] as const;
 const readable = (value: string) => value.replace(/_/g, " ");
 
-export function WorkspaceShell({ snapshot, sessionId, busy, errorMessage, streamEvents, onRetryConnection, discovery, analysis, survey, preview = false }: WorkspaceShellProps) {
+export function WorkspaceShell({ snapshot, sessionId, busy, errorMessage, streamEvents, onRetryConnection, discovery, analysis, survey }: WorkspaceShellProps) {
   const [activePhase, setActivePhase] = useState<WorkspacePhase>(snapshot.current_phase === "none" ? "discovery" : snapshot.current_phase);
   useEffect(() => {
     if (snapshot.current_phase !== "none") setActivePhase(snapshot.current_phase);
@@ -30,7 +29,7 @@ export function WorkspaceShell({ snapshot, sessionId, busy, errorMessage, stream
   const counts = { discovery: snapshot.approved_papers.length, analysis: snapshot.paper_analyses.length, survey: snapshot.survey_sections.length };
   return <div className="scout-shell">
     <a className="skip-link" href="#workspace-content">Skip to workspace</a>
-    <header className="scout-topbar"><a href="/" className="scout-brand"><span className="scout-mark" aria-hidden="true">a/</span><span>ArXiv Scout<span className="scout-brand-caption">Literature research workspace</span></span></a><div className="topbar-session"><span className="meta-label">{preview ? "Component preview" : sessionId ? "Session connected" : busy ? "Connecting" : "Session unavailable"}</span>{sessionId ? <code title={sessionId}>{sessionId.slice(0, 12)}</code> : null}</div></header>
+    <header className="scout-topbar"><a href="/" className="scout-brand"><span className="scout-mark" aria-hidden="true">a/</span><span>ArXiv Scout<span className="scout-brand-caption">Literature research workspace</span></span></a><div className="topbar-session"><span className="meta-label">{sessionId ? "Session connected" : busy ? "Connecting" : "Session unavailable"}</span>{sessionId ? <code title={sessionId}>{sessionId.slice(0, 12)}</code> : null}</div></header>
     <aside className="scout-rail">
       <p className="meta-label">Research dossier</p>
       <p className="rail-topic">{snapshot.topic || "A question worth investigating."}</p>
@@ -41,7 +40,6 @@ export function WorkspaceShell({ snapshot, sessionId, busy, errorMessage, stream
       <p className="rail-footnote">Sources first.<br />Human judgment throughout.</p>
     </aside>
     <main id="workspace-content" className="scout-content">
-      {preview ? <p role="note" className="preview-banner">Development-only component preview. All papers, excerpts, counts, and analysis below are synthetic fixtures. No research, provider, or backend requests run here.</p> : null}
       <header className="workspace-heading"><div><p className="meta-label">Research / {active.number}</p><h1>{active.name}</h1><p>{active.description}</p></div><span role="status" className={`status-chip status-${snapshot.status}`}>{busy ? "Action in progress" : readable(snapshot.status)}</span></header>
       {errorMessage ? <div role="alert" className="error-banner workspace-error"><p>{errorMessage}</p>{!sessionId && onRetryConnection ? <button type="button" className="secondary-button" onClick={onRetryConnection} disabled={busy}>Retry connection</button> : null}</div> : null}
       {snapshot.pending_interrupt ? <div className="checkpoint-banner" role="status"><span className="meta-label">Review checkpoint</span><p>{snapshot.pending_interrupt.message}</p><button className="text-button" type="button" onClick={() => setActivePhase(snapshot.current_phase === "none" ? "discovery" : snapshot.current_phase)}>Go to current review</button></div> : null}
