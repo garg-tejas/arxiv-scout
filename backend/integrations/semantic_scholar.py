@@ -44,7 +44,7 @@ class SemanticScholarClient:
         if api_key:
             headers["x-api-key"] = api_key
         self._client = httpx.AsyncClient(timeout=20.0, headers=headers)
-        self._gate = MinimumIntervalGate(min_interval_seconds)
+        self._gate = MinimumIntervalGate(min_interval_seconds, overlap=True)
 
     async def search(self, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
         response = await self._get(

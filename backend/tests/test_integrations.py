@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest import mock
 
@@ -166,3 +167,26 @@ class SemanticScholarTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context, {"paperId": "x"})
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0].endswith("/paper/ARXIV%3A2401%2F0001"))
+
+
+class MinimumIntervalGateTests(unittest.IsolatedAsyncioTestCase):
+    async def peak_in_flight(self, gate: MinimumIntervalGate) -> int:
+        running = peak = 0
+
+        async def operation() -> httpx.Response:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.02)
+            running -= 1
+            return httpx.Response(200)
+
+        await asyncio.gather(*(gate.run(operation) for _ in range(3)))
+        return peak
+
+    async def test_calls_wait_for_each_other_by_default(self):
+        self.assertEqual(await self.peak_in_flight(MinimumIntervalGate(0)), 1)
+
+    async def test_overlap_lets_a_call_start_before_the_last_one_ends(self):
+        gate = MinimumIntervalGate(0.001, overlap=True)
+        self.assertGreater(await self.peak_in_flight(gate), 1)

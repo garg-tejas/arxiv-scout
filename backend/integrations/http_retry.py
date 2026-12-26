@@ -16,9 +16,14 @@ MAX_RETRY_WAIT_SECONDS = 60.0
 
 
 class MinimumIntervalGate:
-    """Serializes calls and keeps a minimum delay between their start times."""
+    """Keeps a minimum delay between the start times of calls.
 
-    def __init__(self, min_interval_seconds: float) -> None:
+    Calls also wait for each other to finish unless `overlap` is set, which suits
+    a service that limits the request rate but not the open connections.
+    """
+
+    def __init__(self, min_interval_seconds: float, *, overlap: bool = False) -> None:
+        self._overlap = overlap
         self._min_interval_seconds = max(min_interval_seconds, 0.0)
         self._last_started_at = 0.0
         self._lock = asyncio.Lock()
@@ -33,7 +38,9 @@ class MinimumIntervalGate:
             if wait > 0:
                 await asyncio.sleep(wait)
             self._last_started_at = time.monotonic()
-            return await operation()
+            if not self._overlap:
+                return await operation()
+        return await operation()
 
 
 def retry_wait_seconds(

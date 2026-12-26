@@ -16,7 +16,7 @@ from models.papers import CuratedPaper
 from persistence.usage_store import BudgetExceededError
 from services.analysis_service import AnalysisService
 from services.artifact_service import ArtifactService
-from services.citation_graph_service import CitationGraphService
+from services.citation_graph_service import CitationGraphService, assemble_graph
 from services.stream_service import StreamService
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ class AnalysisState(TypedDict, total=False):
     papers: list[CuratedPaper]
     analyses: Annotated[list[PaperAnalysis], operator.add]
     failed_paper_ids: Annotated[list[str], operator.add]
+    citation_contexts: dict[str, dict[str, Any]]
     citation_graph: CitationGraph
     comparison_table: list[MethodComparisonRow]
 
@@ -46,6 +47,8 @@ class AnalysisResult:
 
 class AnalysisPipeline:
     """Analyzes papers in parallel, then derives the citation graph and table.
+
+    Citation context does not depend on the analyses, so it is fetched alongside them.
 
     A paper whose analysis fails is reported in `failed_paper_ids` and does not
     stop the others.
@@ -84,10 +87,12 @@ class AnalysisPipeline:
         # LangGraph's overloads do not accept a node that takes a Send payload.
         analyze_paper: Any = self._analyze_paper
         workflow.add_node("analyze_paper", analyze_paper, input_schema=PaperTask)
+        workflow.add_node("fetch_citations", self._fetch_citations)
         workflow.add_node("build_citation_graph", self._build_citation_graph)
         workflow.add_node("build_comparison_table", self._build_comparison_table)
 
         workflow.add_conditional_edges(START, self._fan_out, ["analyze_paper"])
+        workflow.add_edge(START, "fetch_citations")
         workflow.add_edge("analyze_paper", "build_citation_graph")
         workflow.add_edge("analyze_paper", "build_comparison_table")
         workflow.add_edge("build_citation_graph", END)
@@ -122,11 +127,18 @@ class AnalysisPipeline:
         )
         return {"analyses": [analysis]}
 
+    async def _fetch_citations(self, state: AnalysisState) -> AnalysisState:
+        contexts = await self._citations.fetch_contexts(state["papers"])
+        return {"citation_contexts": contexts}
+
     async def _build_citation_graph(self, state: AnalysisState) -> AnalysisState:
         analyzed = {a.paper_id for a in state.get("analyses", [])}
         seeds = [p for p in state["papers"] if p.paper_id in analyzed]
-        graph = await self._citations.build_graph(
-            seed_papers=seeds, analyses=state.get("analyses", [])
+        contexts = state["citation_contexts"]
+        graph = assemble_graph(
+            seeds,
+            state.get("analyses", []),
+            {p.paper_id: contexts[p.paper_id] for p in seeds},
         )
         return {"citation_graph": graph}
 

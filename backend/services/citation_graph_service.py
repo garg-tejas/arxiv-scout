@@ -95,13 +95,7 @@ class CitationGraphService:
     def __init__(self, *, semantic_scholar_client: SemanticScholarClient) -> None:
         self.semantic_scholar_client = semantic_scholar_client
 
-    async def build_graph(
-        self, *, seed_papers: list[CuratedPaper], analyses: list[PaperAnalysis]
-    ) -> CitationGraph:
-        contexts = await self._fetch_contexts(seed_papers)
-        return assemble_graph(seed_papers, analyses, contexts)
-
-    async def _fetch_contexts(
+    async def fetch_contexts(
         self, seed_papers: list[CuratedPaper]
     ) -> dict[str, dict[str, Any]]:
         async def fetch(paper: CuratedPaper) -> dict[str, Any]:
