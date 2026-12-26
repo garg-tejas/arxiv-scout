@@ -21,6 +21,7 @@ from models.events import StreamEvent
 from models.session import SessionSnapshot
 from persistence.session_store import SessionStore
 from persistence.usage_store import BudgetExceededError, UsageBudget
+from services.seed_paper import SeedPaperError
 from services.stream_service import StreamService
 from workflows import transitions
 from workflows.errors import (
@@ -153,7 +154,7 @@ class SessionContext:
         except asyncio.CancelledError:
             await asyncio.shield(self._record_failure(snapshot, RESTART_MESSAGE))
             raise
-        except BudgetExceededError as exc:
+        except (BudgetExceededError, SeedPaperError) as exc:
             await self._record_failure(snapshot, str(exc))
             raise
         except Exception as exc:

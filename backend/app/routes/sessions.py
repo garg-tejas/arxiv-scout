@@ -10,6 +10,7 @@ from app.rate_limit import limit_writes
 from models.analysis import StartAnalysisRequest
 from models.discovery import (
     DiscoveryNudgeRequest,
+    StartPaperRequest,
     StartTopicRequest,
     UpdateApprovedPapersRequest,
 )
@@ -65,6 +66,13 @@ async def start_topic(
     session_id: str, payload: StartTopicRequest, sessions: SessionsDep
 ) -> SessionSnapshot:
     return await sessions.start_topic_interpretation(session_id, payload.topic)
+
+
+@router.post("/sessions/{session_id}/paper", response_model=SessionSnapshot)
+async def start_paper(
+    session_id: str, payload: StartPaperRequest, sessions: SessionsDep
+) -> SessionSnapshot:
+    return await sessions.start_from_paper(session_id, payload.paper)
 
 
 @router.post("/sessions/{session_id}/discovery/confirm", response_model=SessionSnapshot)

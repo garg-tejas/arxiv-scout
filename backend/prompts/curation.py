@@ -53,3 +53,15 @@ For model_type, dataset, metrics, benchmarks:
 - Use null if not clearly stated
 - Do not guess or infer beyond explicit mentions\
 """
+
+
+SEED_PAPER_INSTRUCTIONS = """\
+
+
+# Seed Paper
+There is no topic or search angle. The user started from one paper, given as seed_paper. Every other candidate is a paper it cites or a paper that cites it; relation_to_seed says which.
+- Judge relevance to the seed paper's problem and method, not to the broad field
+- A citation alone is weak evidence: leave out general tools, base models, datasets and optimizers that the seed merely uses, and papers that merely use the seed
+- Prefer a mix of earlier work the seed builds on and later work that extends or challenges it
+- Include the seed paper itself, so that its methods are extracted; it is kept in the shortlist in any case\
+"""

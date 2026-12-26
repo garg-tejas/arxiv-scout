@@ -9,6 +9,7 @@ interface DiscoveryViewProps {
   connected: boolean;
   busy: boolean;
   onStartTopic: (topic: string) => Promise<void>;
+  onStartPaper: (paper: string) => Promise<void>;
   onConfirmTopic: () => Promise<void>;
   onUpdateApprovedPapers: (paperIds: string[]) => Promise<void>;
   onNudgeDiscovery: (text: string) => Promise<void>;
@@ -19,17 +20,26 @@ export function DiscoveryView({
   connected,
   busy,
   onStartTopic,
+  onStartPaper,
   onConfirmTopic,
   onUpdateApprovedPapers,
   onNudgeDiscovery,
 }: DiscoveryViewProps) {
-  const [topicInput, setTopicInput] = useState(snapshot.topic ?? "");
+  const seed = snapshot.seed_paper ?? null;
+  const seedId = seed?.arxiv_id ?? "";
+  const topic = seed ? "" : snapshot.topic ?? "";
+  const [startFrom, setStartFrom] = useState<"topic" | "paper">(seed ? "paper" : "topic");
+  const [topicInput, setTopicInput] = useState(topic);
+  const [paperInput, setPaperInput] = useState(seedId);
   const [nudgeText, setNudgeText] = useState("");
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>(snapshot.approved_papers);
 
   useEffect(() => {
-    setTopicInput(snapshot.topic ?? "");
-  }, [snapshot.topic]);
+    if (!topic && !seedId) return;
+    setStartFrom(seedId ? "paper" : "topic");
+    setTopicInput(topic);
+    setPaperInput(seedId);
+  }, [topic, seedId]);
 
   // Every refresh builds new arrays; only changed ids may replace unsaved ticks.
   const paperIdsKey = JSON.stringify([
@@ -45,8 +55,12 @@ export function DiscoveryView({
   const canUpdateApprovedPapers = snapshot.allowed_actions.includes("update_approved_papers");
   const canNudgeDiscovery = snapshot.allowed_actions.includes("nudge_discovery");
 
-  async function handleTopicSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleStartSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (startFrom === "paper") {
+      if (paperInput.trim()) await onStartPaper(paperInput.trim());
+      return;
+    }
     const normalizedTopic = topicInput.trim();
     if (!normalizedTopic) return;
     await onStartTopic(normalizedTopic);
@@ -80,31 +94,72 @@ export function DiscoveryView({
   return (
     <div className="panel-stack">
 
-      {/* Topic input */}
-      <form className="action-panel" onSubmit={handleTopicSubmit}>
+      {/* Starting point: a topic or one paper */}
+      <form className="action-panel" onSubmit={handleStartSubmit}>
         <div className="panel-header">
-          <h3>Topic Input</h3>
+          <h3>Starting Point</h3>
           {connected ? <span className={`status-chip status-${snapshot.status}`}>{readable(snapshot.status)}</span> : null}
         </div>
-        <label className="field-label" htmlFor="topic-input">
-          Research topic
-        </label>
-        <textarea
-          id="topic-input"
-          className="text-input"
-          rows={3}
-          value={topicInput}
-          onChange={(event) => setTopicInput(event.target.value)}
-          placeholder="Example: retrieval-augmented generation for scientific literature review"
-          disabled={connected && busy}
-        />
+        <fieldset className="start-choice" disabled={connected && busy}>
+          <legend className="field-label">Start from</legend>
+          <label><input type="radio" name="start-from" checked={startFrom === "topic"} onChange={() => setStartFrom("topic")} /> A topic</label>
+          <label><input type="radio" name="start-from" checked={startFrom === "paper"} onChange={() => setStartFrom("paper")} /> An arXiv paper</label>
+        </fieldset>
+        {startFrom === "topic" ? <>
+          <label className="field-label" htmlFor="topic-input">
+            Research topic
+          </label>
+          <textarea
+            id="topic-input"
+            className="text-input"
+            rows={3}
+            value={topicInput}
+            onChange={(event) => setTopicInput(event.target.value)}
+            placeholder="Example: retrieval-augmented generation for scientific literature review"
+            disabled={connected && busy}
+          />
+        </> : <>
+          <label className="field-label" htmlFor="paper-input">
+            arXiv link or ID
+          </label>
+          <input
+            id="paper-input"
+            className="text-input"
+            value={paperInput}
+            onChange={(event) => setPaperInput(event.target.value)}
+            placeholder="Example: https://arxiv.org/abs/2305.18290"
+            aria-describedby="paper-help"
+            autoComplete="off"
+            spellCheck={false}
+            disabled={connected && busy}
+          />
+          <p className="helper-copy" id="paper-help">The candidates are arXiv papers it cites and arXiv papers that cite it. A nudge ranks those again; it does not search wider.</p>
+        </>}
         <div className="action-row">
-          <button className="primary-button" type="submit" disabled={busy || topicInput.trim().length < 3}>
-            {snapshot.topic ? "Reinterpret Topic" : "Start Discovery"}
+          <button className="primary-button" type="submit" disabled={busy || (startFrom === "topic" ? topicInput.trim().length < 3 : !paperInput.trim())}>
+            {startFrom === "paper" ? "Look Up Paper" : topic ? "Reinterpret Topic" : "Start Discovery"}
           </button>
           {connected ? <span className="helper-copy">Checkpoint: {readable(snapshot.current_checkpoint)}</span> : null}
         </div>
       </form>
+
+      {/* Paper the session starts from */}
+      {seed && (
+        <section className="action-panel">
+          <div className="panel-header">
+            <h3>Starting Paper</h3>
+            {canConfirmTopic && (
+              <button className="primary-button" type="button" onClick={onConfirmTopic} disabled={busy}>
+                Confirm and Fetch
+              </button>
+            )}
+          </div>
+          <p className="inline-note"><strong>{seed.title}</strong></p>
+          <p className="paper-meta">{seed.year ?? "Year not recorded"} / {seed.citation_count === null ? "Citation count not recorded" : `${seed.citation_count} citations`} / {seed.authors.map((author) => author.name).slice(0, 4).join(", ") || "Authors not recorded"}{seed.authors.length > 4 ? " et al." : ""}</p>
+          <details className="source-citations"><summary>Read abstract</summary><p>{seed.abstract || "No abstract available."}</p></details>
+          {paperSourceUrl(seed) ? <a href={paperSourceUrl(seed)!} target="_blank" rel="noreferrer">Inspect arXiv source ↗</a> : null}
+        </section>
+      )}
 
       {/* Interpreted topic */}
       {snapshot.search_interpretation && (
@@ -141,7 +196,7 @@ export function DiscoveryView({
                 const isSelected = selectedPaperIds.includes(paper.paper_id);
                 return (
                   <article className={`paper-card ${isSelected ? "paper-card-selected" : ""}`} key={paper.paper_id}>
-                    <div className="paper-card-top"><input type="checkbox" checked={isSelected} onChange={() => togglePaper(paper.paper_id)} disabled={busy} aria-labelledby={`paper-title-${paper.paper_id}`} /><div><h4 id={`paper-title-${paper.paper_id}`}>{paper.title}</h4><p className="paper-meta">{paper.year ?? "Year not recorded"} / {paper.citation_count === null ? "Citation count not recorded" : `${paper.citation_count} citations`}</p><p className="paper-meta">{paper.authors.map(author => author.name).slice(0, 4).join(", ") || "Authors not recorded"}{paper.authors.length > 4 ? " et al." : ""}</p></div></div>
+                    <div className="paper-card-top"><input type="checkbox" checked={isSelected} onChange={() => togglePaper(paper.paper_id)} disabled={busy} aria-labelledby={`paper-title-${paper.paper_id}`} /><div>{paper.paper_id === seed?.paper_id ? <span className="quality-badge quality-badge-full">Starting paper</span> : null}<h4 id={`paper-title-${paper.paper_id}`}>{paper.title}</h4><p className="paper-meta">{paper.year ?? "Year not recorded"} / {paper.citation_count === null ? "Citation count not recorded" : `${paper.citation_count} citations`}</p><p className="paper-meta">{paper.authors.map(author => author.name).slice(0, 4).join(", ") || "Authors not recorded"}{paper.authors.length > 4 ? " et al." : ""}</p></div></div>
                     <p className="paper-rationale">{paper.rationale ?? "No selection rationale recorded."}</p>
                     <details className="paper-abstract"><summary>Read abstract</summary><p>{paper.abstract || "No abstract available."}</p></details>
                     {paperSourceUrl(paper) ? <a href={paperSourceUrl(paper)!} target="_blank" rel="noreferrer" className="paper-source-link">Inspect arXiv source ↗</a> : null}

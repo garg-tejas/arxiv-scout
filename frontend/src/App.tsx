@@ -11,6 +11,7 @@ import {
   SessionSnapshot,
   startSurvey,
   startAnalysis,
+  startPaper,
   startTopic,
   StreamEvent,
   updateApprovedPapers,
@@ -153,6 +154,10 @@ export function App() {
             onStartTopic={async (topic) => {
               if (!sessionId) return;
               await runSessionAction(() => startTopic(sessionId, topic));
+            }}
+            onStartPaper={async (paper) => {
+              if (!sessionId) return;
+              await runSessionAction(() => startPaper(sessionId, paper));
             }}
             onConfirmTopic={async () => {
               if (!sessionId) return;

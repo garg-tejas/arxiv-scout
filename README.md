@@ -1,6 +1,6 @@
 # ArXiv Literature Scout
 
-Give it a research topic. It finds the papers, reads them, maps how they cite each other, and drafts a survey in which **every citation is checked in code, and the evidence behind it is matched against the paper text**. You approve each step before the next one runs.
+Give it a research topic, or one arXiv paper to start from. It finds the papers, reads them, maps how they cite each other, and drafts a survey in which **every citation is checked in code, and the evidence behind it is matched against the paper text**. You approve each step before the next one runs.
 
 A research pipeline that takes a free-text topic to a curated paper set and, optionally, a structured Markdown survey. A human-in-the-loop state machine with four review checkpoints drives discovery, parallel per-paper analysis, citation-graph construction and section-by-section survey drafting. Survey references come from the analyzed papers, not from model output.
 
@@ -45,6 +45,8 @@ It gives up part of the introduction to get the results and limitations. The pap
 - Turns a free-text topic into a normalized topic and 3–4 distinct search angles.
 - Fetches candidates for each angle from **Semantic Scholar**, then enriches them with **arXiv** metadata in one batched request (falling back to Semantic Scholar metadata if arXiv is unavailable). One failed search does not end the run.
 - Runs one batched LLM curation step that picks a shortlist and a preliminary method table (model type, dataset, metrics, benchmarks).
+- Or starts from **one arXiv paper** (link or ID). The candidates are then the arXiv papers it cites and the arXiv papers that cite it, ranked in code by citations and shared title words (up to 40 of each) before the same curation step. The starting paper stays first in the shortlist, and you still approve every paper. A nudge ranks this neighbourhood again; it does not search wider.
+  - Semantic Scholar returns only the 1,000 newest citing papers. For a paper with more, those from its first two years are fetched too (up to 5,000), so the years in between can be missing.
 - Lets you confirm the interpreted topic, replace the approved set, and "nudge" the search with free-text steering (for example "focus on retrieval-augmented LLMs, skip survey papers"). Approvals survive a nudge.
 
 ### Analysis
@@ -93,7 +95,7 @@ frontend/        React 18 + TypeScript + Vite
 - **The session snapshot is the single source of truth.** It is a JSON document in SQLite. LangGraph is used only for the two phases that fan out (per-paper analysis, per-section writing); those graphs are stateless and keep no checkpoints.
 - **Workflows own state changes.** Each phase claims the session atomically (check the action is on offer, mark it `running`, persist) before doing slow work, so a second submit during a run gets `409`. Results are replaced only when the new ones are ready. Failures, including cancellation, are turned into a recoverable `error` state in one place, back where the session was.
 - **Restart recovery.** Sessions left `running` by a crashed or restarted process are marked `error` at startup and can be retried.
-- **Errors map to HTTP in one place:** unknown session `404`, action not allowed now `409`, rate limit or daily budget reached `429`, an upstream step failed `502`. Error text sent to clients and events never includes provider messages.
+- **Errors map to HTTP in one place:** unknown session `404`, action not allowed now `409`, an arXiv link or paper that cannot be used `422`, rate limit or daily budget reached `429`, an upstream step failed `502`. Error text sent to clients and events never includes provider messages.
 - **Events** are stored with an increasing id and streamed over SSE; a client reconnecting with `Last-Event-ID` misses nothing.
 - **Spend control.** LLM tokens are counted per UTC day in SQLite, so the budget survives restarts. State-changing requests are rate limited per client; `X-Forwarded-For` is ignored unless you say how many proxies to trust.
 - **Untrusted input.** Paper text goes to the model inside a data block it cannot close, with instructions to ignore commands in it.
@@ -132,7 +134,8 @@ A `backend/Dockerfile` builds a runnable image (`docker build -t arxiv-scout-bac
 | `GET /sessions/{id}` | Current snapshot |
 | `GET /sessions/{id}/stream` | SSE event stream |
 | `POST /sessions/{id}/topic` | Interpret a topic |
-| `POST /sessions/{id}/discovery/confirm` | Confirm the topic, fetch and curate |
+| `POST /sessions/{id}/paper` | Look up an arXiv paper to start from |
+| `POST /sessions/{id}/discovery/confirm` | Confirm the topic or paper, fetch and curate |
 | `PUT /sessions/{id}/discovery/approved-papers` | Replace the approved set |
 | `POST /sessions/{id}/discovery/nudge` | Steer discovery |
 | `POST /sessions/{id}/analysis/start` | Analyze approved papers |

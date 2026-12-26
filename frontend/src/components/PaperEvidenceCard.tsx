@@ -1,7 +1,7 @@
-import type { CuratedPaper, PaperAnalysis } from "../api/client";
+import type { CuratedPaper, PaperAnalysis, PaperMetadata } from "../api/client";
 import { readable } from "../lib/labels";
 
-export function paperSourceUrl(paper?: CuratedPaper) {
+export function paperSourceUrl(paper?: PaperMetadata) {
   const id = paper?.arxiv_id;
   return id && /^(?:[0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z.-]+\/[0-9]{7}(?:v[0-9]+)?)$/i.test(id) ? `https://arxiv.org/abs/${id}` : null;
 }

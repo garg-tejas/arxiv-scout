@@ -15,7 +15,7 @@ from models.enums import (
     PhaseType,
     SessionStatus,
 )
-from models.papers import CuratedPaper, MethodExtractionRow
+from models.papers import CuratedPaper, MethodExtractionRow, PaperMetadata
 from models.survey import (
     SurveyBrief,
     SurveyDocument,
@@ -53,7 +53,9 @@ class SessionSnapshot(BaseModel):
     pending_interrupt: PendingInterrupt | None = None
     allowed_actions: list[AllowedAction] = Field(default_factory=list)
     resume_point: ResumePoint | None = None
+    # The seed paper's title when the session started from a paper.
     topic: str | None = None
+    seed_paper: PaperMetadata | None = None
     search_interpretation: SearchInterpretation | None = None
     steering_preferences: SteeringPreferences = Field(
         default_factory=SteeringPreferences

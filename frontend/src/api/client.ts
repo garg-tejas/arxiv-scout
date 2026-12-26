@@ -59,7 +59,7 @@ export interface Author {
   name: string;
 }
 
-export interface CuratedPaper {
+export interface PaperMetadata {
   paper_id: string;
   arxiv_id: string | null;
   title: string;
@@ -67,6 +67,9 @@ export interface CuratedPaper {
   authors: Author[];
   year: number | null;
   citation_count: number | null;
+}
+
+export interface CuratedPaper extends PaperMetadata {
   rationale: string | null;
   score: number | null;
 }
@@ -204,7 +207,9 @@ export interface SessionSnapshot {
   current_checkpoint: CheckpointType;
   pending_interrupt: PendingInterrupt | null;
   allowed_actions: AllowedAction[];
+  /** The title of `seed_paper` when the session started from a paper. */
   topic: string | null;
+  seed_paper?: PaperMetadata | null;
   search_interpretation: SearchInterpretation | null;
   steering_preferences: SteeringPreferences;
   analysis_paper_cap: number;
@@ -307,6 +312,10 @@ export function getSession(sessionId: string) {
 
 export function startTopic(sessionId: string, topic: string) {
   return request<SessionSnapshot>("POST", `/${sessionId}/topic`, { topic });
+}
+
+export function startPaper(sessionId: string, paper: string) {
+  return request<SessionSnapshot>("POST", `/${sessionId}/paper`, { paper });
 }
 
 export function confirmTopic(sessionId: string) {

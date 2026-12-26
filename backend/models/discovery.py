@@ -13,6 +13,10 @@ class StartTopicRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=500)
 
 
+class StartPaperRequest(BaseModel):
+    paper: str = Field(min_length=1, max_length=500)
+
+
 class UpdateApprovedPapersRequest(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
 

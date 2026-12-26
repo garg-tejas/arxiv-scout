@@ -60,6 +60,9 @@ class SessionService:
     ) -> SessionSnapshot:
         return await self._discovery.start_topic(session_id, topic)
 
+    async def start_from_paper(self, session_id: str, paper: str) -> SessionSnapshot:
+        return await self._discovery.start_paper(session_id, paper)
+
     async def confirm_topic_interpretation(self, session_id: str) -> SessionSnapshot:
         return await self._discovery.confirm_topic(session_id)
 

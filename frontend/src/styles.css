@@ -275,6 +275,30 @@ code,pre,.meta-label,.stat-label,.field-label,.paper-meta {
 .approval-warning p {
   margin:7px 0
 }
+.start-choice {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 22px;
+  border:0;
+  margin:16px 0 0;
+  padding:0;
+  min-width:0
+}
+.start-choice legend {
+  padding:0
+}
+#paper-help {
+  margin-top:7px
+}
+.start-choice label {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  cursor:pointer
+}
+.start-choice input {
+  accent-color:var(--rust)
+}
 .example-notice .source-citations {
   margin-top:10px
 }

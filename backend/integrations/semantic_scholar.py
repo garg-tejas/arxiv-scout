@@ -15,15 +15,20 @@ CONTEXT_FIELDS = ",".join(
     [
         "paperId",
         "title",
+        "abstract",
         "year",
         "citationCount",
+        "authors",
         *(
             f"{relation}.{name}"
             for relation in ("references", "citations")
-            for name in ("paperId", "title", "year", "citationCount")
+            for name in ("paperId", "title", "year", "citationCount", "externalIds")
         ),
     ]
 )
+CITATION_FIELDS = "paperId,title,year,citationCount,externalIds"
+# The most citing papers Semantic Scholar returns in one reply.
+CITATIONS_PER_PAGE = 1000
 
 
 class SemanticScholarClient:
@@ -54,10 +59,34 @@ class SemanticScholarClient:
         return response.json().get("data", [])
 
     async def get_paper_context(self, paper_id: str) -> dict[str, Any]:
+        """The paper, its references, and its newest citing papers (1,000 at most)."""
         response = await self._get(
             f"/paper/{quote(paper_id, safe='')}", {"fields": CONTEXT_FIELDS}
         )
         return response.json()
+
+    async def get_citations(
+        self, paper_id: str, *, first_year: int, last_year: int, max_pages: int
+    ) -> list[dict[str, Any]]:
+        """Papers citing this one that were published in the given years."""
+        found: list[dict[str, Any]] = []
+        offset = 0
+        for _ in range(max_pages):
+            response = await self._get(
+                f"/paper/{quote(paper_id, safe='')}/citations",
+                {
+                    "fields": CITATION_FIELDS,
+                    "publicationDateOrYear": f"{first_year}:{last_year}",
+                    "limit": CITATIONS_PER_PAGE,
+                    "offset": offset,
+                },
+            )
+            page = response.json()
+            found += [item["citingPaper"] for item in page.get("data") or []]
+            if not page.get("next"):
+                break
+            offset = page["next"]
+        return found
 
     async def _get(self, path: str, params: dict[str, str | int]) -> httpx.Response:
         async def send() -> httpx.Response:

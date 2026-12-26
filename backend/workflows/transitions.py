@@ -14,6 +14,7 @@ from models.enums import (
     PhaseType,
     SessionStatus,
 )
+from models.papers import PaperMetadata
 from models.session import PendingInterrupt, ResumePoint, SessionSnapshot
 from workflows.errors import SessionTransitionError
 
@@ -41,6 +42,10 @@ ARTIFACTS_BY_PHASE = {
 
 TOPIC_CONFIRMATION_MESSAGE = (
     "Confirm the interpreted topic and search angles before paper fetch."
+)
+SEED_CONFIRMATION_MESSAGE = (
+    "Confirm that this is the paper to start from before its references and the "
+    "papers citing it are fetched."
 )
 SHORTLIST_REVIEW_MESSAGE = (
     "Review the curated shortlist, replace the approved-paper set, or steer "
@@ -184,8 +189,11 @@ def reset_analysis(snapshot: SessionSnapshot) -> None:
     reset_survey(snapshot)
 
 
-def reset_discovery(snapshot: SessionSnapshot, topic: str) -> None:
+def reset_discovery(
+    snapshot: SessionSnapshot, topic: str, seed: PaperMetadata | None = None
+) -> None:
     snapshot.topic = topic
+    snapshot.seed_paper = seed
     snapshot.search_interpretation = None
     snapshot.steering_preferences = SteeringPreferences()
     snapshot.approved_papers = []

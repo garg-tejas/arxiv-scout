@@ -37,11 +37,18 @@ from persistence.usage_store import UsageBudget
 
 PAPER_IDS = [f"p{i}" for i in range(6)]
 SHORTLIST_IDS = PAPER_IDS[:4]
+SEED_ID = "seed"
 
 
 class FakeScholar:
     def __init__(self) -> None:
         self.fail_context_for: set[str] = set()
+        # Arguments of each request for a paper's early citations.
+        self.citation_calls: list[dict[str, Any]] = []
+        self.unknown_seed = False
+        # Newest citing papers that a much-cited seed has on top of the usual one.
+        self.newest_citations: list[dict[str, Any]] = []
+        self.seed_neighbours = True
 
     async def search(self, query: str, *, limit: int) -> list[dict[str, Any]]:
         return [
@@ -60,16 +67,53 @@ class FakeScholar:
     async def get_paper_context(self, paper_id: str) -> dict[str, Any]:
         if paper_id in self.fail_context_for:
             raise httpx.ConnectError("scholar down")
+        if paper_id in ("ARXIV:2305.18290", SEED_ID):
+            return self._seed_context()
         references = [{"paperId": "p0", "title": "t", "year": 2020, "citationCount": 1}]
         return {"references": references if paper_id == "p1" else [], "citations": []}
+
+    def _seed_context(self) -> dict[str, Any]:
+        if self.unknown_seed:
+            request = httpx.Request("GET", "http://s2.test")
+            raise httpx.HTTPStatusError(
+                "404", request=request, response=httpx.Response(404, request=request)
+            )
+        linked = self.seed_neighbours
+        return {
+            "paperId": SEED_ID,
+            "title": "Seed title",
+            "year": 2023,
+            "citationCount": 12000,
+            "references": [_neighbour(0), _neighbour(1)] if linked else [],
+            "citations": [
+                *([_neighbour(2), _neighbour(3)] if linked else []),
+                *self.newest_citations,
+                {"paperId": "no-arxiv", "title": "Only in a journal"},
+            ],
+        }
+
+    async def get_citations(self, paper_id: str, **window: int) -> list[dict[str, Any]]:
+        self.citation_calls.append({"paper_id": paper_id, **window})
+        return [_neighbour(4)]
 
     async def aclose(self) -> None:
         return None
 
 
+def _neighbour(index: int) -> dict[str, Any]:
+    return {
+        "paperId": PAPER_IDS[index],
+        "externalIds": {"ArXiv": f"2401.0000{index}"},
+        "title": f"Scholar title {PAPER_IDS[index]}",
+        "year": 2020 + index,
+        "citationCount": 10 * (index + 1),
+    }
+
+
 class FakeArxiv:
     def __init__(self) -> None:
         self.error: Exception | None = None
+        self.unknown_ids: set[str] = set()
         self.calls: list[list[str]] = []
 
     async def resolve_metadata(self, arxiv_ids: list[str]) -> dict[str, ArxivMetadata]:
@@ -85,6 +129,7 @@ class FakeArxiv:
                 authors=["Ada", "Grace"],
             )
             for aid in arxiv_ids
+            if aid not in self.unknown_ids
         }
 
     async def aclose(self) -> None:

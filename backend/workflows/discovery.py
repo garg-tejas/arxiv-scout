@@ -12,6 +12,7 @@ from models.enums import (
 from models.papers import CuratedPaper, MethodExtractionRow
 from models.session import SessionSnapshot
 from services.discovery_service import DiscoveryService
+from services.seed_paper import parse_arxiv_id
 from services.text import collapse_whitespace
 from workflows import transitions
 from workflows.context import SessionContext
@@ -77,6 +78,33 @@ class DiscoveryWorkflow:
         await self._ctx.emit_interrupt(snapshot)
         return snapshot
 
+    async def start_paper(self, session_id: str, reference: str) -> SessionSnapshot:
+        arxiv_id = parse_arxiv_id(reference)
+        snapshot = await self._ctx.claim(
+            session_id, PhaseType.DISCOVERY, pending=ArtifactType
+        )
+        await self._ctx.emit(
+            snapshot,
+            StreamEventType.PHASE_STARTED,
+            f"Looking up arXiv:{arxiv_id}.",
+            data={"arxiv_id": arxiv_id},
+        )
+        async with self._ctx.guarded(
+            snapshot, message="Looking up the paper failed. Please try again."
+        ):
+            seed = await self._service.find_seed_paper(arxiv_id)
+            transitions.reset_discovery(snapshot, seed.title, seed)
+            transitions.wait_for_input(
+                snapshot,
+                phase=PhaseType.DISCOVERY,
+                checkpoint=CheckpointType.TOPIC_CONFIRMATION,
+                message=transitions.SEED_CONFIRMATION_MESSAGE,
+                actions=[AllowedAction.CONFIRM_TOPIC],
+            )
+            await self._ctx.persist(snapshot)
+        await self._ctx.emit_interrupt(snapshot)
+        return snapshot
+
     async def confirm_topic(self, session_id: str) -> SessionSnapshot:
         snapshot = await self._ctx.claim(
             session_id,
@@ -87,7 +115,7 @@ class DiscoveryWorkflow:
         await self._ctx.emit(
             snapshot,
             StreamEventType.NODE_UPDATE,
-            "Topic interpretation confirmed. Discovery fetch is running.",
+            "Starting point confirmed. Discovery fetch is running.",
             data={"topic": snapshot.topic},
         )
         async with self._ctx.guarded(snapshot, message="Discovery fetch failed."):
@@ -173,6 +201,10 @@ class DiscoveryWorkflow:
     async def _shortlist(
         self, snapshot: SessionSnapshot, steering: SteeringPreferences
     ) -> tuple[list[CuratedPaper], list[MethodExtractionRow]]:
+        if snapshot.seed_paper is not None:
+            return await self._service.build_seed_shortlist(
+                seed=snapshot.seed_paper, steering=steering
+            )
         if snapshot.search_interpretation is None:
             raise SessionTransitionError("Session has no interpreted topic.")
         return await self._service.build_shortlist(

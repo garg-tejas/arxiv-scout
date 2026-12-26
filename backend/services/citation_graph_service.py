@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any
@@ -256,7 +257,7 @@ def has_method_overlap(
         return False
     if _evaluation_targets(first) & _evaluation_targets(second):
         return True
-    shared = _method_terms(first.methodology) & _method_terms(second.methodology)
+    shared = method_terms(first.methodology) & method_terms(second.methodology)
     return len(shared) >= MIN_SHARED_METHOD_TERMS
 
 
@@ -268,10 +269,10 @@ def _evaluation_targets(analysis: PaperAnalysis) -> set[str]:
     }
 
 
-def _method_terms(methodology: list[str]) -> set[str]:
+def method_terms(texts: Iterable[str]) -> set[str]:
     return {
         term
-        for line in methodology
+        for line in texts
         for term in _TERM.findall(line.lower())
         if len(term) > 3 and term not in _STOPWORDS
     }

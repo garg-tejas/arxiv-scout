@@ -66,6 +66,7 @@ export function ExampleApp({ slug }: { slug: string }) {
       connected
       busy
       onStartTopic={unavailable}
+      onStartPaper={unavailable}
       onConfirmTopic={unavailable}
       onUpdateApprovedPapers={unavailable}
       onNudgeDiscovery={unavailable}
