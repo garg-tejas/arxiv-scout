@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { SessionSnapshot } from "../../api/client";
 import { PaperEvidenceCard } from "../../components/PaperEvidenceCard";
+import { readable } from "../../lib/labels";
 
 interface AnalysisViewProps {
   snapshot: SessionSnapshot;
@@ -88,6 +89,15 @@ export function AnalysisView({
       : [];
   });
 
+  const titles = new Map<string, string>(
+    [...seedNodes, ...contextNodes].map((node) => [node.node_id, node.title]),
+  );
+  for (const paper of [...snapshot.latest_shortlist, ...approvedPapers]) titles.set(paper.paper_id, paper.title);
+  const titleOf = (id: string) => titles.get(id) ?? "Untitled paper";
+  // Summaries written by the server can name papers by their internal id.
+  const withTitles = (text: string) =>
+    [...titles].reduce((result, [id, title]) => result.split(id).join(title), text);
+
   return (
     <div className="panel-stack">
 
@@ -124,7 +134,7 @@ export function AnalysisView({
                     <div>
                       <strong>{paper.title}</strong>
                       <span className="paper-meta">
-                        {paper.year ?? "Unknown year"} &nbsp;·&nbsp; {paper.paper_id}
+                        {paper.year ?? "Unknown year"}
                       </span>
                     </div>
                   </label>
@@ -157,7 +167,7 @@ export function AnalysisView({
           <strong>{snapshot.analysis_summary.selected_paper_ids.length}</strong>
         </article>
         <article className="summary-tile">
-          <span className="stat-label">Degraded</span>
+          <span className="stat-label">Limited input</span>
           <strong>{snapshot.analysis_summary.degraded_paper_ids.length}</strong>
         </article>
         <article className="summary-tile">
@@ -218,7 +228,7 @@ export function AnalysisView({
                 {snapshot.method_comparison_table.map((row) => (
                   <tr key={row.paper_id}>
                     <td>{row.title}</td>
-                    <td>{row.analysis_quality}</td>
+                    <td>{readable(row.analysis_quality)}</td>
                     <td>{row.model_type ?? "Unknown"}</td>
                     <td>{summarizeList(row.datasets, "None found")}</td>
                     <td>{summarizeList(row.metrics, "None found")}</td>
@@ -287,9 +297,10 @@ export function AnalysisView({
           <div className="edge-grid">
             {snapshot.citation_graph.edges.map((edge) => (
               <article className="edge-card" key={edge.edge_id}>
-                <strong>{edge.relation}</strong>
-                <span>{edge.source} → {edge.target}</span>
-                <span className="helper-copy">{edge.evidence_level}</span>
+                <span>{titleOf(edge.source)}</span>
+                <strong>{readable(edge.relation)}</strong>
+                <span>{titleOf(edge.target)}</span>
+                <span className="helper-copy">{readable(edge.evidence_level)} evidence</span>
               </article>
             ))}
           </div>
@@ -298,7 +309,7 @@ export function AnalysisView({
               <h4>Lineage Paths</h4>
               <ul className="compact-list">
                 {snapshot.citation_graph.lineage_paths.map((path, index) => (
-                  <li key={`${path.summary}-${index}`}>{path.summary}</li>
+                  <li key={`${path.summary}-${index}`}>{withTitles(path.summary)}</li>
                 ))}
               </ul>
             </div>

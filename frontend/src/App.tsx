@@ -24,7 +24,7 @@ import { WorkspaceShell } from "./components/WorkspaceShell";
 import { placeholderSnapshot } from "./lib/emptySnapshot";
 
 const SESSION_STORAGE_KEY = "arxiv-scout-session-id";
-const STREAM_ERROR = "Session stream disconnected.";
+const STREAM_ERROR = "Live updates are paused: the connection to the research server dropped. Reconnecting.";
 
 async function openSession(): Promise<{ sessionId: string; snapshot: SessionSnapshot }> {
   const stored = window.localStorage.getItem(SESSION_STORAGE_KEY);
@@ -148,6 +148,7 @@ export function App() {
     onRetryConnection={() => { bootstrapPromise.current = null; setBootstrapAttempt(attempt => attempt + 1); }}
     discovery={<DiscoveryView
             snapshot={snapshot}
+            connected={sessionId !== null}
             busy={busy || !sessionId}
             onStartTopic={async (topic) => {
               if (!sessionId) return;

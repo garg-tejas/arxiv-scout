@@ -8,7 +8,7 @@ from integrations.llm import LLMRouter
 from models.analysis import AnalysisSummary, MethodComparisonRow, PaperAnalysis
 from models.citation import CitationGraph
 from models.discovery import SteeringPreferences
-from models.enums import CitationEdgeType, LLMRole, ReviewVerdict
+from models.enums import AnalysisQuality, CitationEdgeType, LLMRole, ReviewVerdict
 from models.papers import CuratedPaper
 from models.survey import (
     SectionReviewResult,
@@ -455,7 +455,9 @@ def _comparison_table(rows: list[MethodComparisonRow]) -> str:
             _cell(value)
             for value in (
                 row.title,
-                row.analysis_quality.value,
+                "Title + abstract"
+                if row.analysis_quality is AnalysisQuality.ABSTRACT_ONLY
+                else "Fetched text",
                 row.model_type or "Unknown",
                 ", ".join(row.datasets) or "None",
                 ", ".join(row.metrics) or "None",

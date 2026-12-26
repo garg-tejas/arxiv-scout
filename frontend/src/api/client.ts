@@ -260,16 +260,32 @@ async function readError(response: Response): Promise<ApiError> {
   return new ApiError(detail, response.status);
 }
 
+const UNREACHABLE =
+  "Cannot reach the research server. It may still be starting up; wait a moment and try again.";
+
+async function send(url: string, init?: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new ApiError(UNREACHABLE, 0);
+  }
+  if (!response.ok) {
+    const error = await readError(response);
+    // A sleeping or restarting host answers with a gateway error and no explanation.
+    const bare = [502, 503, 504].includes(response.status) && error.message.startsWith("Request failed");
+    throw bare ? new ApiError(UNREACHABLE, response.status) : error;
+  }
+  return response;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${API_BASE}/sessions${path}`, {
+  const response = await send(`${API_BASE}/sessions${path}`, {
     method,
     ...(body === undefined
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
-  if (!response.ok) {
-    throw await readError(response);
-  }
   return response.json();
 }
 
@@ -324,9 +340,6 @@ export function approveSurvey(sessionId: string) {
 }
 
 export async function getSurveyMarkdown(sessionId: string): Promise<string> {
-  const response = await fetch(`${API_BASE}/sessions/${sessionId}/survey.md`);
-  if (!response.ok) {
-    throw await readError(response);
-  }
+  const response = await send(`${API_BASE}/sessions/${sessionId}/survey.md`);
   return response.text();
 }

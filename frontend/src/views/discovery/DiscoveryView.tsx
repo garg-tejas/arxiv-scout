@@ -2,9 +2,11 @@ import { type FormEvent, useEffect, useState } from "react";
 
 import { SessionSnapshot } from "../../api/client";
 import { paperSourceUrl } from "../../components/PaperEvidenceCard";
+import { readable } from "../../lib/labels";
 
 interface DiscoveryViewProps {
   snapshot: SessionSnapshot;
+  connected: boolean;
   busy: boolean;
   onStartTopic: (topic: string) => Promise<void>;
   onConfirmTopic: () => Promise<void>;
@@ -14,6 +16,7 @@ interface DiscoveryViewProps {
 
 export function DiscoveryView({
   snapshot,
+  connected,
   busy,
   onStartTopic,
   onConfirmTopic,
@@ -70,6 +73,10 @@ export function DiscoveryView({
     );
   }
 
+  const titles = new Map(
+    [...snapshot.latest_shortlist, ...approvedPapers].map((paper) => [paper.paper_id, paper.title]),
+  );
+
   return (
     <div className="panel-stack">
 
@@ -77,7 +84,7 @@ export function DiscoveryView({
       <form className="action-panel" onSubmit={handleTopicSubmit}>
         <div className="panel-header">
           <h3>Topic Input</h3>
-          <span className={`status-chip status-${snapshot.status}`}>{snapshot.status}</span>
+          {connected ? <span className={`status-chip status-${snapshot.status}`}>{readable(snapshot.status)}</span> : null}
         </div>
         <label className="field-label" htmlFor="topic-input">
           Research topic
@@ -89,13 +96,13 @@ export function DiscoveryView({
           value={topicInput}
           onChange={(event) => setTopicInput(event.target.value)}
           placeholder="Example: retrieval-augmented generation for scientific literature review"
-          disabled={busy}
+          disabled={connected && busy}
         />
         <div className="action-row">
           <button className="primary-button" type="submit" disabled={busy || topicInput.trim().length < 3}>
             {snapshot.topic ? "Reinterpret Topic" : "Start Discovery"}
           </button>
-          <span className="helper-copy">Checkpoint: {snapshot.current_checkpoint}</span>
+          {connected ? <span className="helper-copy">Checkpoint: {readable(snapshot.current_checkpoint)}</span> : null}
         </div>
       </form>
 
@@ -172,7 +179,7 @@ export function DiscoveryView({
               <tbody>
                 {snapshot.preliminary_method_table.map((row) => (
                   <tr key={row.paper_id}>
-                    <td>{row.paper_id}</td>
+                    <td>{titles.get(row.paper_id) ?? "Untitled paper"}</td>
                     <td>{row.model_type ?? "Unknown"}</td>
                     <td>{row.dataset ?? "Unknown"}</td>
                     <td>{row.metrics.length ? row.metrics.join(", ") : "None found"}</td>
@@ -185,7 +192,8 @@ export function DiscoveryView({
         </section>
       )}
 
-      {/* Steering memory */}
+      {/* Steering memory and approvals mean nothing until a session has loaded. */}
+      {connected && <>
       <section className="action-panel">
         <div className="panel-header">
           <h3>Steering Memory</h3>
@@ -255,6 +263,7 @@ export function DiscoveryView({
           <p className="helper-copy">No papers approved yet.</p>
         )}
       </section>
+      </>}
     </div>
   );
 }

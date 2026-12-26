@@ -1,6 +1,18 @@
-import { type ChangeEvent, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, lazy, Suspense, useEffect, useMemo, useState } from "react";
 
 import { SessionSnapshot, SurveyBrief } from "../../api/client";
+import { readable } from "../../lib/labels";
+
+// Only needed once there is text to show, so the first paint does not wait for the Markdown parser.
+const LazyMarkdown = lazy(() => import("../../components/Markdown").then((module) => ({ default: module.Markdown })));
+
+function Markdown({ text }: { text: string }) {
+  return (
+    <Suspense fallback={<p className="helper-copy">Loading text…</p>}>
+      <LazyMarkdown text={text} />
+    </Suspense>
+  );
+}
 
 interface SurveyViewProps {
   snapshot: SessionSnapshot;
@@ -158,12 +170,12 @@ export function SurveyView({
           <strong>{snapshot.theme_clusters.length}</strong>
         </article>
         <article className="summary-tile">
-          <span className="stat-label">Markdown</span>
-          <strong>{snapshot.final_survey_document ? "ready" : "—"}</strong>
+          <span className="stat-label">Manuscript</span>
+          <strong>{snapshot.final_survey_document ? "Ready" : "—"}</strong>
         </article>
         <article className="summary-tile">
           <span className="stat-label">Status</span>
-          <strong>{snapshot.status}</strong>
+          <strong>{readable(snapshot.status)}</strong>
         </article>
       </div>
 
@@ -215,7 +227,11 @@ export function SurveyView({
                     </ul>
                   </details>
                 ) : null}
-                <pre className="markdown-preview markdown-preview-section">{section.content_markdown}</pre>
+                {/* Once assembled, the manuscript below holds every section; keep the draft folded away. */}
+                <details className="section-draft" open={!snapshot.final_survey_document}>
+                  <summary>Read section draft</summary>
+                  <Markdown text={section.content_markdown.replace(/^\s*## .*\n+/, "")} />
+                </details>
                 <label className="field-label" htmlFor={`revision-${section.section_id}`}>
                   Revision note
                 </label>
@@ -254,7 +270,7 @@ export function SurveyView({
       {snapshot.final_survey_document && (
         <section className="action-panel">
           <div className="panel-header">
-            <h3>Final Survey Markdown</h3>
+            <h3>Final Survey</h3>
             <span className="helper-copy">
               {snapshot.final_survey_document.sections.length} section(s)
             </span>
@@ -267,7 +283,10 @@ export function SurveyView({
               Download Markdown
             </button>
           </div>
-          <pre className="markdown-preview">{snapshot.final_survey_document.markdown}</pre>
+          <article className="survey-document">
+            {/* Stored surveys carry the raw quality values in their comparison table. */}
+            <Markdown text={snapshot.final_survey_document.markdown.replace(/\| (full_text|abstract_only) \|/g, (_, value) => `| ${readable(value)} |`)} />
+          </article>
         </section>
       )}
     </div>
