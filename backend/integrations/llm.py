@@ -106,14 +106,15 @@ class ChatClient:
             raise LLMError(f"{model} completion request failed: {exc}") from exc
 
         try:
-            message = completion.choices[0].message
-        except (AttributeError, IndexError) as exc:
+            content = completion.choices[0].message.content
+        # Gateways can answer 200 with `choices` missing (None) or empty.
+        except (AttributeError, IndexError, TypeError) as exc:
             raise LLMError(
                 f"{model} returned no completion choices: {completion}"
             ) from exc
 
         return LLMCompletion(
-            text=_coerce_message_content(message.content),
+            text=_coerce_message_content(content),
             total_tokens=completion.usage.total_tokens if completion.usage else 0,
         )
 

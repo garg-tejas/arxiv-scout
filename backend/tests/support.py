@@ -110,6 +110,7 @@ class FakeLLM:
         self.calls: list[str] = []
         self.prompts: list[tuple[str, str]] = []
         self.drafts = 0
+        self.introduction = "intro"
         self.fail_schemas: set[type] = set()
         self.fail_prompt_containing: str | None = None
         self.gate: asyncio.Event | None = None
@@ -203,7 +204,9 @@ class FakeLLM:
                 unsupported_claims=self.unsupported_claims,
             )
         if schema_type is SurveyAssemblyDraft:
-            return SurveyAssemblyDraft(introduction="intro", conclusion="outro")
+            return SurveyAssemblyDraft(
+                introduction=self.introduction, conclusion="outro"
+            )
         raise AssertionError(f"Unexpected schema {schema_type}")
 
 

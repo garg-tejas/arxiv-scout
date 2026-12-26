@@ -264,6 +264,27 @@ code,pre,.meta-label,.stat-label,.field-label,.paper-meta {
 .checkpoint-banner p {
   margin:7px 0
 }
+.example-notice .source-citations {
+  margin-top:10px
+}
+.example-notice li {
+  margin-bottom:6px
+}
+.example-links {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px 18px;
+  margin-top:12px
+}
+.example-links a[aria-current="page"] {
+  font-weight:700
+}
+.example-offer {
+  margin:18px 0 0
+}
+.example-loading {
+  padding:30px 20px
+}
 
 .panel-stack {
   display:grid;

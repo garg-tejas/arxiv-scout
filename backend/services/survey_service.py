@@ -261,8 +261,10 @@ class SurveyService:
         )
         keys = paper_keys(inputs.papers)
         known = set(keys.values())
-        introduction = drop_unknown_citations((draft.introduction or "").strip(), known)
-        conclusion = drop_unknown_citations((draft.conclusion or "").strip(), known)
+        introduction, conclusion = (
+            drop_unknown_citations(_unescape_newlines(text or "").strip(), known)
+            for text in (draft.introduction, draft.conclusion)
+        )
         references = [
             _reference_line(keys[paper.paper_id], paper) for paper in inputs.papers
         ]
@@ -294,6 +296,14 @@ class SurveyService:
             references=references,
             markdown=markdown,
         )
+
+
+def _unescape_newlines(text: str) -> str:
+    """Turn newlines a model wrote as backslash-n into real ones.
+
+    A single backslash-n before a lowercase letter is left alone: it is TeX (\\nabla).
+    """
+    return re.sub(r"(?:\\n){2,}|\\n(?![a-z])", lambda m: "\n" * (len(m[0]) // 2), text)
 
 
 def section_keys(inputs: SurveyInputs, section: SurveySection) -> list[str]:

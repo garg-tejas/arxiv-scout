@@ -107,6 +107,35 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_reply_without_choices_switches_to_the_fallback_model(self):
+        replies = [{}, {"choices": None}, {"choices": []}, {"choices": [{}]}]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["model"] == "primary":
+                return httpx.Response(200, json=replies.pop(0))
+            message = {"role": "assistant", "content": '{"value": 5}'}
+            return httpx.Response(
+                200, json={"choices": [{"index": 0, "message": message}]}
+            )
+
+        client = ChatClient(
+            base_url="http://llm.test/v1", api_key="k", timeout_seconds=1
+        )
+        client.client = AsyncOpenAI(
+            api_key="k",
+            base_url=client.base_url,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        self.addAsyncCleanup(client.aclose)
+        llm = router(client, fallback_model="backup")
+        with self.assertLogs("integrations.llm", "WARNING"):
+            for _ in range(4):
+                answer = await llm.generate_structured(
+                    role=LLMRole.SEARCH, user_prompt="q", schema_type=Answer
+                )
+                self.assertEqual(answer.value, 5)
+        self.assertEqual(replies, [])
+
     async def test_the_schema_is_sent_and_text_and_tokens_are_read_back(self):
         requests: list[dict] = []
         contents = ['{"value": 1}', [{"type": "text", "text": '{"value": 2}'}], None]

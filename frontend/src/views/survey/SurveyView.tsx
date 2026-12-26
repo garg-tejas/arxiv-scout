@@ -17,6 +17,8 @@ function Markdown({ text }: { text: string }) {
 interface SurveyViewProps {
   snapshot: SessionSnapshot;
   busy: boolean;
+  /** Set when the Markdown is available locally, so it can be saved while other actions are disabled. */
+  canDownload?: boolean;
   onStartSurvey: (payload: { skip?: boolean; brief?: SurveyBrief | null }) => Promise<void>;
   onReviseSurvey: (revisions: Array<{ section_id: string; feedback: string }>) => Promise<void>;
   onApproveSurvey: () => Promise<void>;
@@ -33,6 +35,7 @@ function parseCommaSeparated(value: string): string[] {
 export function SurveyView({
   snapshot,
   busy,
+  canDownload = false,
   onStartSurvey,
   onReviseSurvey,
   onApproveSurvey,
@@ -279,7 +282,7 @@ export function SurveyView({
             <button className="primary-button" type="button" onClick={onApproveSurvey} disabled={busy || !canApproveSurvey}>
               Approve Final Survey
             </button>
-            <button className="secondary-button" type="button" onClick={onDownloadMarkdown} disabled={busy}>
+            <button className="secondary-button" type="button" onClick={onDownloadMarkdown} disabled={busy && !canDownload}>
               Download Markdown
             </button>
           </div>

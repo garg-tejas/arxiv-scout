@@ -564,6 +564,14 @@ class SurveyBehaviourTests(SessionFlowCase):
             [s["content_markdown"] for s in survey["survey_sections"]],
         )
 
+    async def test_newlines_written_as_backslash_n_become_real_ones(self):
+        h = self.h
+        h.llm.introduction = r"One.\n\nnext \nabla.\nTwo."
+        survey = await self._start(await h.to_analysed())
+        document = survey["final_survey_document"]
+        self.assertEqual(document["introduction"], "One.\n\nnext \\nabla.\nTwo.")
+        self.assertIn(document["introduction"], document["markdown"])
+
     async def test_a_section_the_reviewer_keeps_rejecting_is_not_accepted(self):
         h = self.h
         h.llm.unsupported_claims = ["Beats every baseline."]
