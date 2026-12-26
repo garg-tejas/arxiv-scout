@@ -48,8 +48,8 @@ export function ExampleApp({ slug }: { slug: string }) {
       <ul>{cuts.map((cut) => <li key={cut.removed}><q>{cut.removed}</q><br />Reason: {cut.why}</li>)}</ul>
     </details>}
     <nav className="example-links" aria-label="Saved examples">
-      {EXAMPLES.map((other) => <a key={other.slug} href={`?example=${other.slug}`} aria-current={other === current ? "page" : undefined}>{other.name}</a>)}
-      <a href="?">Back to the live workspace</a>
+      {EXAMPLES.map((other) => <a key={other.slug} href={`/examples/${other.slug}`} aria-current={other === current ? "page" : undefined}>{other.name}</a>)}
+      <a href="/">Back to the live workspace</a>
     </nav>
   </div>;
 
