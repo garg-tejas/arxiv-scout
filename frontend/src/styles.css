@@ -956,6 +956,13 @@ textarea.text-input {
 
 }
 
+/* Where the session line wraps once connected, give it its own row from the start. */
+@media(max-width:457px) {
+  .topbar-session {
+  width:100%;
+  min-height:17px
+}
+}
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after {
   animation:none!important;
