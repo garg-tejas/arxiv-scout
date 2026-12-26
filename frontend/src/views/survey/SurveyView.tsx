@@ -2,6 +2,7 @@ import { type ChangeEvent, lazy, Suspense, useEffect, useMemo, useState } from "
 
 import { SessionSnapshot, SurveyBrief } from "../../api/client";
 import { readable } from "../../lib/labels";
+import { partsWithOpenIssues } from "../../lib/review";
 
 // Only needed once there is text to show, so the first paint does not wait for the Markdown parser.
 const LazyMarkdown = lazy(() => import("../../components/Markdown").then((module) => ({ default: module.Markdown })));
@@ -11,6 +12,20 @@ function Markdown({ text }: { text: string }) {
     <Suspense fallback={<p className="helper-copy">Loading text…</p>}>
       <LazyMarkdown text={text} />
     </Suspense>
+  );
+}
+
+function OpenIssues({ label, issues }: { label: string; issues: string[] }) {
+  if (issues.length === 0) return null;
+  return (
+    <details className="source-citations" open>
+      <summary>{label} / {issues.length}</summary>
+      <ul>
+        {issues.map((issue, index) => (
+          <li key={index}>{issue}</li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -62,6 +77,14 @@ export function SurveyView({
     snapshot.allowed_actions.includes("skip_survey_brief");
   const canReviseSurvey = snapshot.allowed_actions.includes("revise_survey_sections");
   const canApproveSurvey = snapshot.allowed_actions.includes("approve_final_survey");
+
+  const manuscript = snapshot.final_survey_document;
+  const framing = manuscript?.framing_review;
+  const framingPassed = framing && !framing.introduction_issues.length && !framing.conclusion_issues.length;
+  const flagged = partsWithOpenIssues(snapshot);
+  const [confirmingApproval, setConfirmingApproval] = useState(false);
+  // The question is about the text on screen; a new text or a finished approval drops it.
+  useEffect(() => setConfirmingApproval(false), [manuscript?.markdown, canApproveSurvey]);
 
   const revisionCount = useMemo(() => {
     return Object.values(revisionInputs).filter((value) => value.trim().length > 0).length;
@@ -220,16 +243,7 @@ export function SurveyView({
                   </div>
                   <span className="helper-copy">{section.paper_ids.length} paper(s)</span>
                 </div>
-                {section.open_issues?.length ? (
-                  <details className="source-citations" open>
-                    <summary>Open review issues / {section.open_issues.length}</summary>
-                    <ul>
-                      {section.open_issues.map((issue, index) => (
-                        <li key={index}>{issue}</li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
+                <OpenIssues label="Open review issues" issues={section.open_issues ?? []} />
                 {/* Once assembled, the manuscript below holds every section; keep the draft folded away. */}
                 <details className="section-draft" open={!snapshot.final_survey_document}>
                   <summary>Read section draft</summary>
@@ -270,25 +284,44 @@ export function SurveyView({
       )}
 
       {/* Final survey */}
-      {snapshot.final_survey_document && (
+      {manuscript && (
         <section className="action-panel">
           <div className="panel-header">
             <h3>Final Survey</h3>
             <span className="helper-copy">
-              {snapshot.final_survey_document.sections.length} section(s)
+              {manuscript.sections.length} section(s)
             </span>
           </div>
+          <p className="paper-meta">
+            Introduction and conclusion / {!framing ? "not reviewed" : `revision ${framing.revision_count} / ${framingPassed ? "passed review" : "needs attention"}`}
+          </p>
+          <OpenIssues label="Open issues in the introduction" issues={framing?.introduction_issues ?? []} />
+          <OpenIssues label="Open issues in the conclusion" issues={framing?.conclusion_issues ?? []} />
           <div className="action-row">
-            <button className="primary-button" type="button" onClick={onApproveSurvey} disabled={busy || !canApproveSurvey}>
+            <button className="primary-button" type="button" onClick={flagged.length ? () => setConfirmingApproval(true) : onApproveSurvey} disabled={busy || !canApproveSurvey || confirmingApproval}>
               Approve Final Survey
             </button>
             <button className="secondary-button" type="button" onClick={onDownloadMarkdown} disabled={busy && !canDownload}>
               Download Markdown
             </button>
           </div>
+          {confirmingApproval && (
+            <div className="approval-warning" role="alert">
+              <p><strong>Did not pass automated review ({flagged.length}): {flagged.join("; ")}.</strong></p>
+              <p>The survey text and the downloaded Markdown mark {flagged.length === 1 ? "this part" : "these parts"} with the open issues. An approved survey can no longer be revised. To fix something first, send a revision note for a section; that also rewrites the introduction and conclusion.</p>
+              <div className="action-row">
+                <button className="primary-button" type="button" onClick={onApproveSurvey} disabled={busy}>
+                  Approve With Open Issues
+                </button>
+                <button className="secondary-button" type="button" onClick={() => setConfirmingApproval(false)} disabled={busy}>
+                  Keep Reviewing
+                </button>
+              </div>
+            </div>
+          )}
           <article className="survey-document">
             {/* Stored surveys carry the raw quality values in their comparison table. */}
-            <Markdown text={snapshot.final_survey_document.markdown.replace(/\| (full_text|abstract_only) \|/g, (_, value) => `| ${readable(value)} |`)} />
+            <Markdown text={manuscript.markdown.replace(/\| (full_text|abstract_only) \|/g, (_, value) => `| ${readable(value)} |`)} />
           </article>
         </section>
       )}

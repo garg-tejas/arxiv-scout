@@ -180,11 +180,19 @@ export interface SurveySection {
   open_issues?: string[];
 }
 
+export interface FramingReview {
+  introduction_issues: string[];
+  conclusion_issues: string[];
+  revision_count: number;
+}
+
 export interface SurveyDocument {
   title: string;
   introduction: string | null;
   sections: SurveySection[];
   conclusion: string | null;
+  /** Missing when the introduction and conclusion were never reviewed. */
+  framing_review?: FramingReview | null;
   references: string[];
   markdown: string;
 }

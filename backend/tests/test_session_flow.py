@@ -13,6 +13,7 @@ from models.discovery import CurationBatchResult
 from models.enums import ArtifactType, ReviewVerdict
 from models.session import SearchInterpretation
 from models.survey import (
+    FramingReviewResult,
     SectionReviewResult,
     SurveyAssemblyDraft,
     SurveyBrief,
@@ -564,6 +565,94 @@ class SurveyBehaviourTests(SessionFlowCase):
             [s["content_markdown"] for s in survey["survey_sections"]],
         )
 
+    async def test_conclusion_with_a_false_claim_is_redrafted_once_and_fixed(self):
+        h = self.h
+        h.llm.framing_issues = [([], ["P3 is not an early paper: it is from 2026."])]
+        written = [("intro one", "P3 came first."), ("intro two", "P3 came last.")]
+        answer = h.llm._answer
+
+        def in_turn(schema_type, user_prompt):
+            if schema_type is SurveyAssemblyDraft:
+                introduction, conclusion = written.pop(0)
+                return SurveyAssemblyDraft(
+                    introduction=introduction, conclusion=conclusion
+                )
+            return answer(schema_type, user_prompt)
+
+        h.llm._answer = in_turn
+        survey = await self._start(await h.to_analysed())
+        document = survey["final_survey_document"]
+        self.assertEqual(document["conclusion"], "P3 came last.")
+        self.assertEqual(
+            document["introduction"], "intro one", "a part that passed is not rewritten"
+        )
+        self.assertEqual(document["framing_review"]["revision_count"], 1)
+        self.assertNotIn("did not pass", document["markdown"])
+
+        first, redraft = h.llm.payloads(SurveyAssemblyDraft)
+        self.assertIsNone(first["previous_draft"])
+        self.assertEqual(redraft["previous_draft"]["conclusion"], "P3 came first.")
+        self.assertIn("2026", redraft["revision_feedback"]["conclusion_issues"][0])
+
+    async def test_framing_is_reviewed_against_the_evidence_the_writer_had(self):
+        h = self.h
+        await self._start(await h.to_analysed())
+        (written_from,) = h.llm.payloads(SurveyAssemblyDraft)
+        (reviewed,) = h.llm.payloads(FramingReviewResult)
+        for name in ("brief", "papers", "sections", "citation_graph_summary"):
+            self.assertEqual(reviewed[name], written_from[name])
+        self.assertEqual(len(reviewed["papers"]), 3)
+        for paper in reviewed["papers"]:
+            self.assertEqual(paper["year"], 2021)
+            self.assertEqual(paper["quotes"], ["We measure accuracy on Cora."])
+        self.assertEqual(
+            (reviewed["introduction"], reviewed["conclusion"]), ("intro", "outro")
+        )
+
+    async def test_framing_still_failing_after_one_redraft_keeps_its_issues(self):
+        h = self.h
+        h.llm.framing_issues = [([], ["wrong order"])] * 3
+        sid = await h.to_analysed()
+        survey = await self._start(sid)
+        self.assertEqual(h.llm.calls.count("SurveyAssemblyDraft"), 2)
+        self.assertEqual(h.llm.calls.count("FramingReviewResult"), 2)
+        document = survey["final_survey_document"]
+        self.assertEqual(
+            document["framing_review"],
+            {
+                "introduction_issues": [],
+                "conclusion_issues": ["wrong order"],
+                "revision_count": 1,
+            },
+        )
+        await h.post(f"/sessions/{sid}/survey/approve")
+        markdown = (await h.client.get(f"/sessions/{sid}/survey.md")).text
+        self.assertEqual(markdown.count("did not pass automated review"), 1)
+        conclusion = markdown.split("## Conclusion\n", 1)[1]
+        self.assertIn("> - wrong order\n\noutro", conclusion)
+
+    async def test_invented_citations_and_missing_text_in_the_framing_are_issues(self):
+        h = self.h
+        h.llm.introduction, h.llm.conclusion = "As shown [P1, P99].", ""
+        document = (await self._start(await h.to_analysed()))["final_survey_document"]
+        review = document["framing_review"]
+        self.assertIn("P99", review["introduction_issues"][0])
+        self.assertEqual(review["conclusion_issues"], ["The text is missing."])
+        self.assertEqual(document["introduction"], "As shown [P1].")
+
+    async def test_revising_a_section_reviews_the_framing_again(self):
+        h = self.h
+        h.llm.framing_issues = [([], ["wrong order"])] * 2
+        sid = await h.to_analysed()
+        await self._start(sid)
+        revised = await h.post(
+            f"/sessions/{sid}/survey/revise",
+            {"revisions": [{"section_id": "alpha", "feedback": "shorter"}]},
+        )
+        document = revised.json()["final_survey_document"]
+        self.assertEqual(document["framing_review"]["conclusion_issues"], [])
+        self.assertNotIn("did not pass", document["markdown"])
+
     async def test_newlines_written_as_backslash_n_become_real_ones(self):
         h = self.h
         h.llm.introduction = r"One.\n\nnext \nabla.\nTwo."
@@ -580,13 +669,26 @@ class SurveyBehaviourTests(SessionFlowCase):
             self.assertFalse(section["accepted"])
             self.assertEqual(section["revision_count"], 2)
             self.assertIn("Beats every baseline.", section["open_issues"][0])
+        markdown = survey["final_survey_document"]["markdown"]
+        self.assertEqual(
+            markdown.count("did not pass automated review"),
+            len(survey["survey_sections"]),
+        )
+        note = markdown.split("## Section\n", 1)[1].split("draft", 1)[0]
+        self.assertIn("> - Not supported by the cited paper: Beats every", note)
 
     async def test_accepted_sections_have_no_open_issues(self):
         survey = await self._start(await self.h.to_analysed())
         for section in survey["survey_sections"]:
             self.assertTrue(section["accepted"])
             self.assertEqual(section["open_issues"], [])
-        self.assertIn("- [P1] ", survey["final_survey_document"]["markdown"])
+        document = survey["final_survey_document"]
+        self.assertIn("- [P1] ", document["markdown"])
+        self.assertNotIn("did not pass", document["markdown"])
+        self.assertEqual(
+            document["framing_review"],
+            {"introduction_issues": [], "conclusion_issues": [], "revision_count": 0},
+        )
 
     async def test_invented_citations_are_rejected_and_removed(self):
         h = self.h
@@ -596,7 +698,7 @@ class SurveyBehaviourTests(SessionFlowCase):
             self.assertFalse(section["accepted"])
             self.assertIn("P99", section["open_issues"][0])
             self.assertNotIn("P99", section["content_markdown"])
-        self.assertNotIn("P99", survey["final_survey_document"]["markdown"])
+        self.assertNotIn("[P99", survey["final_survey_document"]["markdown"])
 
     async def test_failed_survey_can_be_restarted(self):
         h = self.h

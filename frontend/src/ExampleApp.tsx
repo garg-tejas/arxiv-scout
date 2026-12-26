@@ -41,7 +41,7 @@ export function ExampleApp({ slug }: { slug: string }) {
   const notice = <div className="checkpoint-banner example-notice">
     <span className="meta-label">Saved example / read-only</span>
     <p>A session generated on {generatedOn} and stored with this page. Nothing here contacts the server or a model. The top-ranked papers were approved automatically.</p>
-    <p><strong>{unaccepted} of {sections.length} survey sections did not pass automated review.</strong> Their open issues are listed under Survey manuscript.</p>
+    <p><strong>{unaccepted} of {sections.length} survey sections did not pass automated review.</strong> Their open issues are listed under Survey manuscript and marked in the downloaded Markdown.{snapshot.final_survey_document?.framing_review ? null : " The introduction and conclusion were not reviewed."}</p>
     {cuts.length > 0 && <details className="source-citations">
       <summary>Statements removed by a script after review / {cuts.length}</summary>
       <p>Review verdicts were not rerun, so an open issue may quote a sentence listed here.</p>

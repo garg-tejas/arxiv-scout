@@ -106,3 +106,4 @@ class LLMRole(StrEnum):
     SECTION_WRITER = "section_writer"
     SECTION_REVIEWER = "section_reviewer"
     SURVEY_ASSEMBLER = "survey_assembler"
+    FRAMING_REVIEWER = "framing_reviewer"

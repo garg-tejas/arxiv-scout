@@ -23,6 +23,7 @@ from models.discovery import (
 from models.enums import ReviewVerdict
 from models.session import SearchInterpretation
 from models.survey import (
+    FramingReviewResult,
     SectionReviewResult,
     SurveyAssemblyDraft,
     SurveyBrief,
@@ -111,6 +112,9 @@ class FakeLLM:
         self.prompts: list[tuple[str, str]] = []
         self.drafts = 0
         self.introduction = "intro"
+        self.conclusion = "outro"
+        # One (introduction, conclusion) pair of issue lists per review, then accept.
+        self.framing_issues: list[tuple[list[str], list[str]]] = []
         self.fail_schemas: set[type] = set()
         self.fail_prompt_containing: str | None = None
         self.gate: asyncio.Event | None = None
@@ -205,7 +209,14 @@ class FakeLLM:
             )
         if schema_type is SurveyAssemblyDraft:
             return SurveyAssemblyDraft(
-                introduction=self.introduction, conclusion="outro"
+                introduction=self.introduction, conclusion=self.conclusion
+            )
+        if schema_type is FramingReviewResult:
+            introduction, conclusion = (
+                self.framing_issues.pop(0) if self.framing_issues else ([], [])
+            )
+            return FramingReviewResult(
+                introduction_issues=introduction, conclusion_issues=conclusion
             )
         raise AssertionError(f"Unexpected schema {schema_type}")
 

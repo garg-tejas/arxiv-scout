@@ -264,6 +264,17 @@ code,pre,.meta-label,.stat-label,.field-label,.paper-meta {
 .checkpoint-banner p {
   margin:7px 0
 }
+.approval-warning {
+  margin-top:17px;
+  padding:15px 20px;
+  border-left:2px solid var(--warning);
+  background:var(--warning-bg);
+  color:var(--warning);
+  font-size:.88rem
+}
+.approval-warning p {
+  margin:7px 0
+}
 .example-notice .source-citations {
   margin-top:10px
 }
@@ -843,6 +854,15 @@ textarea.text-input {
 }
 .prose ul,.prose ol {
   padding-left:20px
+}
+.prose blockquote {
+  margin-left:0;
+  margin-right:0;
+  padding:10px 18px;
+  border-left:2px solid var(--warning);
+  background:var(--warning-bg);
+  color:var(--warning);
+  font-size:.88rem
 }
 .prose .table-wrap {
   overflow-wrap:normal

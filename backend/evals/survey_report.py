@@ -31,6 +31,8 @@ def _share(part: int, whole: int) -> float | None:
 
 def report(snapshot: SessionSnapshot) -> dict[str, object]:
     sections = snapshot.survey_sections
+    document = snapshot.final_survey_document
+    framing = document.framing_review if document else None
     analyses = snapshot.paper_analyses
     body = [s for section in sections for s in sentences(section.content_markdown)]
     kept = sum(len(a.evidence) for a in analyses)
@@ -48,6 +50,12 @@ def report(snapshot: SessionSnapshot) -> dict[str, object]:
         "sections_accepted": sum(s.accepted for s in sections),
         "section_redrafts": sum(s.revision_count for s in sections),
         "open_issues": sum(len(s.open_issues) for s in sections),
+        # Null when the introduction and conclusion were never reviewed.
+        "introduction_and_conclusion_open_issues": (
+            len(framing.introduction_issues) + len(framing.conclusion_issues)
+            if framing
+            else None
+        ),
         "sentences_with_citation_share": _share(
             sum(bool(cited_keys(s)) for s in body), len(body)
         ),

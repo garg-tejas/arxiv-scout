@@ -74,6 +74,7 @@ class SurveyReportTests(unittest.TestCase):
         self.assertEqual(result["terms_found_in_source_share"], 0.5)
         self.assertEqual(result["sentences_with_citation_share"], 0.5)
         self.assertEqual(result["sections_accepted"], 1)
+        self.assertIsNone(result["introduction_and_conclusion_open_issues"])
 
 
 class RecallTests(unittest.TestCase):

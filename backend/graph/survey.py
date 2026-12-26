@@ -9,7 +9,13 @@ from langgraph.types import Send
 
 from models.enums import ArtifactType, PhaseType, StreamEventType
 from models.events import StreamEvent
-from models.survey import SurveyBrief, SurveyDocument, SurveySection, ThemeCluster
+from models.survey import (
+    FramingReview,
+    SurveyBrief,
+    SurveyDocument,
+    SurveySection,
+    ThemeCluster,
+)
 from services.citations import drop_unknown_citations
 from services.stream_service import StreamService
 from services.survey_service import SurveyInputs, SurveyService, section_keys
@@ -47,7 +53,7 @@ class SurveyResult:
 
 class SurveyPipeline:
     """Writes the survey: brief, themes, one drafted-and-reviewed section per theme
-    (in parallel), then the assembled document.
+    (in parallel), then a reviewed introduction and conclusion around them.
 
     `revise` re-runs only the named sections against the existing themes.
     """
@@ -183,9 +189,21 @@ class SurveyPipeline:
         return {"sections": {section.section_id: section}}
 
     async def _assemble(self, state: SurveyState) -> SurveyState:
+        inputs, brief = state["inputs"], state["brief"]
         sections = _ordered_sections(state)
-        document = await self._survey.assemble_document(
-            state["inputs"], state["brief"], sections
+        framing = await self._survey.draft_framing(inputs, brief, sections)
+        issues = await self._survey.review_framing(inputs, brief, sections, framing)
+        redrafts = 0
+        # One redraft; what is still wrong after it is shown to the reader.
+        if issues.introduction_issues or issues.conclusion_issues:
+            framing = await self._survey.draft_framing(
+                inputs, brief, sections, previous=framing, issues=issues
+            )
+            issues = await self._survey.review_framing(inputs, brief, sections, framing)
+            redrafts = 1
+        review = FramingReview(revision_count=redrafts, **issues.model_dump())
+        document = self._survey.assemble_document(
+            inputs, brief, sections, framing, review
         )
         return {"document": document}
 

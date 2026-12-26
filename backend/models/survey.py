@@ -65,11 +65,26 @@ class SurveyAssemblyDraft(BaseModel):
     conclusion: str | None = None
 
 
+class FramingReviewResult(BaseModel):
+    """Problems found in the introduction and the conclusion; empty lists accept."""
+
+    introduction_issues: list[str]
+    conclusion_issues: list[str]
+
+
+class FramingReview(FramingReviewResult):
+    """What the review of the final introduction and conclusion still objects to."""
+
+    revision_count: int = 0
+
+
 class SurveyDocument(BaseModel):
     title: str = "ArXiv Literature Scout Survey"
     introduction: str | None = None
     sections: list[SurveySection] = Field(default_factory=list)
     conclusion: str | None = None
+    # None means the introduction and conclusion were never reviewed.
+    framing_review: FramingReview | None = None
     references: list[str] = Field(default_factory=list)
     markdown: str = ""
 

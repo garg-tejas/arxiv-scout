@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from integrations.llm import LLMRouter
@@ -11,6 +12,8 @@ from models.discovery import SteeringPreferences
 from models.enums import AnalysisQuality, CitationEdgeType, LLMRole, ReviewVerdict
 from models.papers import CuratedPaper
 from models.survey import (
+    FramingReview,
+    FramingReviewResult,
     SectionReviewResult,
     SurveyAssemblyDraft,
     SurveyBrief,
@@ -21,6 +24,7 @@ from models.survey import (
     ThemeClusterBatch,
 )
 from prompts.survey import (
+    FRAMING_REVIEWER_SYSTEM_PROMPT,
     SECTION_REVIEWER_SYSTEM_PROMPT,
     SECTION_WRITER_SYSTEM_PROMPT,
     SURVEY_ASSEMBLER_SYSTEM_PROMPT,
@@ -146,14 +150,11 @@ class SurveyService:
     ) -> SurveySection:
         """Write the section, or edit `previous` according to the feedback."""
         papers = {p.paper_id: p for p in inputs.papers}
-        ordered_ids = sorted(
-            cluster.paper_ids,
-            key=lambda pid: (papers[pid].year or 0, papers[pid].title),
-        )
+        ordered_ids = _by_year(cluster.paper_ids, inputs)
         payload = {
             "brief": brief.model_dump(mode="json"),
             "theme": {"title": cluster.title, "description": cluster.description},
-            "papers": _cluster_paper_payload(ordered_ids, inputs),
+            "papers": _paper_payload(ordered_ids, inputs),
             "cluster_lineage": _lineage_lines(
                 ordered_ids, inputs.citation_graph, papers
             ),
@@ -198,7 +199,7 @@ class SurveyService:
         payload = {
             "brief": brief.model_dump(mode="json"),
             "theme": {"title": cluster.title, "description": cluster.description},
-            "papers": _cluster_paper_payload(section.paper_ids, inputs),
+            "papers": _paper_payload(section.paper_ids, inputs),
             "section": {
                 "title": section.title,
                 "content_markdown": section.content_markdown,
@@ -225,33 +226,21 @@ class SurveyService:
             )
         return problems
 
-    async def assemble_document(
+    async def draft_framing(
         self,
         inputs: SurveyInputs,
         brief: SurveyBrief,
         sections: list[SurveySection],
-    ) -> SurveyDocument:
+        *,
+        previous: SurveyAssemblyDraft | None = None,
+        issues: FramingReviewResult | None = None,
+    ) -> SurveyAssemblyDraft:
+        """Write the introduction and conclusion, or fix the parts of `previous` that
+        have issues. A part without issues is kept word for word."""
         payload = {
-            "brief": brief.model_dump(mode="json"),
-            "sections": [
-                {"title": s.title, "content_markdown": s.content_markdown}
-                for s in sections
-            ],
-            "citation_graph_summary": (
-                inputs.citation_graph.narrative_summary
-                if inputs.citation_graph
-                else None
-            ),
-            "comparison_rows": [
-                {
-                    "title": row.title,
-                    "model_type": row.model_type,
-                    "datasets": row.datasets,
-                    "metrics": row.metrics,
-                    "primary_limitation": row.primary_limitation,
-                }
-                for row in inputs.comparison_rows[:COMPARISON_ROWS_IN_PROMPT]
-            ],
+            **_framing_evidence(inputs, brief, sections),
+            "previous_draft": previous.model_dump(mode="json") if previous else None,
+            "revision_feedback": issues.model_dump(mode="json") if issues else None,
         }
         draft = await self.llm_router.generate_structured(
             role=LLMRole.SURVEY_ASSEMBLER,
@@ -259,11 +248,68 @@ class SurveyService:
             user_prompt=json.dumps(payload, indent=2),
             schema_type=SurveyAssemblyDraft,
         )
+        introduction = _unescape_newlines(draft.introduction or "").strip()
+        conclusion = _unescape_newlines(draft.conclusion or "").strip()
+        if previous and issues:
+            if not issues.introduction_issues:
+                introduction = previous.introduction or ""
+            if not issues.conclusion_issues:
+                conclusion = previous.conclusion or ""
+        return SurveyAssemblyDraft(introduction=introduction, conclusion=conclusion)
+
+    async def review_framing(
+        self,
+        inputs: SurveyInputs,
+        brief: SurveyBrief,
+        sections: list[SurveySection],
+        framing: SurveyAssemblyDraft,
+    ) -> FramingReviewResult:
+        """Problems left in the introduction and conclusion.
+
+        As for sections, citations are checked in code and the model judges support
+        against the evidence the writer had.
+        """
+        payload = {
+            **_framing_evidence(inputs, brief, sections),
+            "introduction": framing.introduction,
+            "conclusion": framing.conclusion,
+        }
+        review = await self.llm_router.generate_structured(
+            role=LLMRole.FRAMING_REVIEWER,
+            system_prompt=FRAMING_REVIEWER_SYSTEM_PROMPT,
+            user_prompt=json.dumps(payload, indent=2),
+            schema_type=FramingReviewResult,
+        )
+        known = paper_keys(inputs.papers).values()
+
+        def problems(text: str | None, reported: list[str]) -> list[str]:
+            if not text:
+                return ["The text is missing."]
+            return [
+                *citation_problems(text, known=known, required=()),
+                *dedupe_strings(reported),
+            ]
+
+        return FramingReviewResult(
+            introduction_issues=problems(
+                framing.introduction, review.introduction_issues
+            ),
+            conclusion_issues=problems(framing.conclusion, review.conclusion_issues),
+        )
+
+    def assemble_document(
+        self,
+        inputs: SurveyInputs,
+        brief: SurveyBrief,
+        sections: list[SurveySection],
+        framing: SurveyAssemblyDraft,
+        review: FramingReview,
+    ) -> SurveyDocument:
         keys = paper_keys(inputs.papers)
         known = set(keys.values())
         introduction, conclusion = (
-            drop_unknown_citations(_unescape_newlines(text or "").strip(), known)
-            for text in (draft.introduction, draft.conclusion)
+            drop_unknown_citations(text or "", known)
+            for text in (framing.introduction, framing.conclusion)
         )
         references = [
             _reference_line(keys[paper.paper_id], paper) for paper in inputs.papers
@@ -273,16 +319,21 @@ class SurveyService:
             [
                 f"# {title}",
                 "",
-                "## Introduction",
-                introduction,
+                _with_review_note(
+                    f"## Introduction\n{introduction}", review.introduction_issues
+                ),
                 "",
-                *[section.content_markdown for section in sections],
+                *[
+                    _with_review_note(section.content_markdown, section.open_issues)
+                    for section in sections
+                ],
                 "",
                 "## Method Comparison Table",
                 _comparison_table(inputs.comparison_rows),
                 "",
-                "## Conclusion",
-                conclusion,
+                _with_review_note(
+                    f"## Conclusion\n{conclusion}", review.conclusion_issues
+                ),
                 "",
                 "## References",
                 *references,
@@ -293,9 +344,23 @@ class SurveyService:
             introduction=introduction or None,
             sections=sections,
             conclusion=conclusion or None,
+            framing_review=review,
             references=references,
             markdown=markdown,
         )
+
+
+def _with_review_note(part: str, issues: list[str]) -> str:
+    """Say under the heading of a part that failed review what is still wrong."""
+    if not issues:
+        return part
+    heading, _, body = part.partition("\n")
+    note = [
+        "> **This part did not pass automated review.** Open issues:",
+        ">",
+        *(f"> - {collapse_whitespace(issue)}" for issue in issues),
+    ]
+    return "\n".join([heading, "", *note, "", body.lstrip("\n")])
 
 
 def _unescape_newlines(text: str) -> str:
@@ -375,7 +440,35 @@ def _normalize_clusters(
     return normalized
 
 
-def _cluster_paper_payload(
+def _by_year(paper_ids: Iterable[str], inputs: SurveyInputs) -> list[str]:
+    papers = {p.paper_id: p for p in inputs.papers}
+    return sorted(paper_ids, key=lambda pid: (papers[pid].year or 0, papers[pid].title))
+
+
+def _framing_evidence(
+    inputs: SurveyInputs, brief: SurveyBrief, sections: list[SurveySection]
+) -> dict[str, object]:
+    """What the writer and the reviewer of the introduction and conclusion both see."""
+    return {
+        "brief": brief.model_dump(mode="json"),
+        "papers": _paper_payload(
+            _by_year((p.paper_id for p in inputs.papers), inputs), inputs
+        ),
+        "sections": [
+            {
+                "title": s.title,
+                "content_markdown": s.content_markdown,
+                "open_issues": s.open_issues,
+            }
+            for s in sections
+        ],
+        "citation_graph_summary": (
+            inputs.citation_graph.narrative_summary if inputs.citation_graph else None
+        ),
+    }
+
+
+def _paper_payload(
     ordered_ids: list[str], inputs: SurveyInputs
 ) -> list[dict[str, object]]:
     papers = {p.paper_id: p for p in inputs.papers}

@@ -21,6 +21,7 @@ topic ──> search ──> shortlist ──> read papers ──> citation grap
 | Datasets, metrics, benchmarks | The paper text names them | Dropped and listed on the paper |
 | `[P3]` citations in a section | The key is one of that section's papers, and every paper is cited | Sent back for a redraft; unknown keys are removed |
 | A finished section | A reviewer model compares it with the same evidence the writer had | Two redrafts, then it is shown as "needs attention" with the open issues |
+| The introduction and conclusion | The same citation check, and a reviewer model compares them with the evidence and the publication years | One redraft, then the open issues are shown |
 
 The reference list is built from the paper records, never from model output.
 
@@ -58,12 +59,13 @@ It gives up part of the introduction to get the results and limitations. The pap
 
 - Takes a survey brief from you or synthesizes one from the topic, your steering, the analyses and the citation graph.
 - Clusters the analyzed papers into themes, then drafts and reviews one section per theme in parallel. The reviewer sees the same evidence as the writer and accepts or requests a redraft, at most twice per section. A redraft edits the previous draft instead of starting over.
-- Assembles introduction, sections, comparison table, conclusion and a reference list into one Markdown document. The introduction and conclusion are written from the finished sections.
+- Assembles introduction, sections, comparison table, conclusion and a reference list into one Markdown document. The introduction and conclusion are written from the finished sections and the paper evidence, then reviewed against both, with at most one redraft.
+- Marks every part that still has open review issues, in the app and in the downloaded Markdown, and asks again before you approve such a survey.
 - At the review checkpoint you can approve it or send per-section revision feedback; only those sections are rewritten, and the introduction and conclusion are refreshed to match.
 
 ### Checkpoints
 
-1. **Topic confirmation**
+1. **Topic confirmation** (or confirming the starting paper)
 2. **Shortlist review** (approve, nudge, or start analysis)
 3. **Survey brief** (provide one or skip)
 4. **Survey review** (approve or revise sections)
